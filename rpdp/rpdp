@@ -56,6 +56,12 @@ Terminals:
   type30c  PDP-1 third Type 30 display (port $PORT_TYPE30C)
   type30d  PDP-1 fourth Type 30 display (port $PORT_TYPE30D)
   web      PiDP-1 web front end in a browser (pdpsrv, port $PORT_WEB)
+  tape [PTRFILE]
+           PiDP-1 paper tape reader and punch (tapevis, ports 1042/1043);
+           the tapes are files on this machine
+  ad1 [ARGS...]
+           PiDP-1 ad1 debugger (port \${PORT_AD1:-1045}); the PiDP-1 needs
+           ad1remoteport set and the pidp1-mods-debug firewall service
 
 Systems (default 10; vt100 and imlac11 default to/mean 11):
   10  PiDP-10   host \$PIDP_HOST,   per-terminal ports
@@ -82,6 +88,7 @@ Examples:  rpdp type30       PDP-1 Type 30 display
            rpdp sim 8         the PiDP-8's console in this terminal
            rpdp sim 1         the PiDP-1's command port 1040, over ssh
            rpdp telcon 1      telnet window to the PiDP-1 Soroban
+           rpdp tape spacewar.rim   paper tape reader with that tape mounted
 
 Set PIDP_HOST, PIDP11_HOST, PIDP8_HOST, PIDP1_HOST (each defaults to
 PIDP_HOST), PIDP_USER, PIDP11_USER, PIDP8_USER and PIDP1_USER (each
@@ -118,6 +125,16 @@ termwin() {
 term=$1
 sys=$2
 line=$3
+# tape and ad1 are PiDP-1 only and take the rest of the line as their own
+# arguments (a tape file, ad1's options and files); a leading 1 is allowed.
+extra=()
+case $term in
+    tape|ad1)
+        shift
+        [ "${1:-}" = 1 ] && shift
+        extra=("$@") sys=1 line=
+        ;;
+esac
 # A line in place of the system keeps the terminal's default system
 # (rpdp vt100 con is the VT100 on the PiDP-11's console).
 case $sys in dz|con) line=$sys sys= ;; esac
@@ -264,16 +281,34 @@ case $term in
         if [ "$sys" != 1 ]; then
             echo "rpdp: $term is PDP-1 only" >&2; exit 1
         fi
-        # p7simES (OpenGL ES) is what the Pi wants; desktops use plain p7sim.
-        p7=p7sim; [ "$(uname -m)" = aarch64 ] && p7=p7simES
-        need $p7 p7sim
         case $term in
             type30)  p=$PORT_TYPE30 ;;
             type30b) p=$PORT_TYPE30B ;;
             type30c) p=$PORT_TYPE30C ;;
             type30d) p=$PORT_TYPE30D ;;
         esac
-        bg $p7 -p "$p" "$host"
+        # t30dpy (pidp1-mods-clients) is the PiDP-1's own Type 30 display;
+        # p7sim speaks the same protocol and stays as the fallback.  p7simES
+        # (OpenGL ES) is what the Pi wants; desktops use plain p7sim.
+        if command -v t30dpy >/dev/null 2>&1; then
+            bg t30dpy -p "$p" "$host"
+        else
+            p7=p7sim; [ "$(uname -m)" = aarch64 ] && p7=p7simES
+            need $p7 p7sim
+            bg $p7 -p "$p" "$host"
+        fi
+        ;;
+    tape)
+        # tapevis connects to the reader (1042) and punch (1043) itself, so the
+        # tape files are on this machine; its own command port (1050) is local.
+        need tapevis pidp1-mods-clients
+        bg tapevis -h "$host" "${extra[@]}"
+        ;;
+    ad1)
+        need ad1 pidp1-mods-clients
+        # Foreground: ad1 is interactive.  With no port it uses 1045, the usual
+        # ad1remoteport, for a remote host.
+        exec ad1 -h "$host${PORT_AD1:+:$PORT_AD1}" "${extra[@]}"
         ;;
     tek|tek4010)
         need tek4010 tek4010

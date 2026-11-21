@@ -1,6 +1,6 @@
 Name:           rpdp
 Version:        1.0
-Release:        6%{?dist}
+Release:        7%{?dist}
 Summary:        Launch terminal simulators connected to a remote PiDP-10
 License:        MIT
 URL:            https://github.com/obsolescence/rpdp
@@ -16,13 +16,16 @@ Requires:       telnet
 Requires:       tvcon
 Requires:       vt05
 Requires:       terminal-simulator
-Requires:       p7sim
 Requires:       tek4010
 Requires:       sImlac
 Requires:       xdg-utils
 Requires:       open-simh
 # sty (the Teletype with sounds) comes from the PiDP-10 client support.
 Requires:       pidp10-clients
+# t30dpy (Type 30 displays), tapevis (paper tape) and ad1 for the PiDP-1.
+Requires:       pidp1-mods-clients
+# The Type 30 displays fall back to p7sim when t30dpy is missing.
+Recommends:     p7sim
 Recommends:     lxterminal
 
 %description
@@ -52,6 +55,12 @@ install -Dm644 %{SOURCE2} %{buildroot}%{_datadir}/rpdp/ssv22.iml
 %{_datadir}/rpdp/
 
 %changelog
+* Sat Nov 21 2026 Dennis Gilmore <dennis@ausil.us> - 1.0-7
+- PiDP-1: require pidp1-mods-clients; the Type 30 displays use t30dpy,
+  falling back to p7sim (now only recommended)
+- PiDP-1: add rpdp tape (tapevis, with the tapes on the client) and
+  rpdp ad1 (the remote ad1 debugger, PORT_AD1)
+
 * Sat Nov 21 2026 Dennis Gilmore <dennis@ausil.us> - 1.0-6
 - PiDP-1: add type30c and type30d (Type 30 screens on ports 3402, 3403)
   and web, the pdpsrv front end on port 8080
