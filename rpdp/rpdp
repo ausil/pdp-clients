@@ -1,7 +1,7 @@
 #!/bin/bash
 # rpdp - open terminals on this machine, connected to a remote PiDP.
 # Usage: rpdp [TERMINAL [SYSTEM [LINE]]]   SYSTEM is 10 (default), 11, 8 or 1
-#        LINE (PiDP-11 only) is dz (default) or con
+#        LINE (PiDP-11 and PiDP-8) is dz (default, telnet) or con (ssh)
 # Configuration: /etc/rpdp.conf, then ~/.config/rpdp.conf.
 
 PIDP_HOST=pidp10
@@ -18,7 +18,8 @@ PIDP_USER=pi
 : "${PORT_DP3300:=10020}" "${PORT_IMLAC:=10016}" "${PORT_GT40:=10019}"
 # The other machines have one terminal port, whatever the terminal is:
 # PiDP-11 2.11BSD DZ11 mux, PiDP-8 TSS/8 ttix, PiDP-1 Soroban typewriter.
-: "${PORT_TYPE30:=3400}" "${PORT_TYPE30B:=3401}"
+: "${PORT_TYPE30:=3400}" "${PORT_TYPE30B:=3401}" "${PORT_TYPE30C:=3402}" "${PORT_TYPE30D:=3403}"
+: "${PORT_WEB:=8080}"
 : "${PORT_11:=4000}" "${PORT_8:=4000}" "${PORT_1:=1041}"
 
 # Bare names get .local appended (mDNS).
@@ -52,17 +53,23 @@ Terminals:
   gt40     DEC GT40 graphics terminal (PDP-10 only; open-simh PDP-11)
   type30   PDP-1 Type 30 display on the PiDP-1 (port $PORT_TYPE30)
   type30b  PDP-1 second Type 30 display (port $PORT_TYPE30B)
+  type30c  PDP-1 third Type 30 display (port $PORT_TYPE30C)
+  type30d  PDP-1 fourth Type 30 display (port $PORT_TYPE30D)
+  web      PiDP-1 web front end in a browser (pdpsrv, port $PORT_WEB)
 
 Systems (default 10; vt100 and imlac11 default to/mean 11):
   10  PiDP-10   host \$PIDP_HOST,   per-terminal ports
   11  PiDP-11   host \$PIDP11_HOST, port \$PORT_11 ($PORT_11, DZ11 mux)
-  8   PiDP-8    host \$PIDP8_HOST,  port \$PORT_8 ($PORT_8, TSS/8 ttix)
+  8   PiDP-8    host \$PIDP8_HOST,  port \$PORT_8 ($PORT_8, TSS/8 ttix; only
+                listening when booted into TSS/8, use the con line for OS/8)
   1   PiDP-1    host \$PIDP1_HOST,  port \$PORT_1 ($PORT_1, Soroban typewriter)
 
-Lines (PiDP-11 only; for con, telcon, vt52, vt52f, vt05, vt100, tek, dp3300):
-  dz   telnet to the 2.11BSD DZ11 mux, port \$PORT_11 (default)
-  con  ssh to \$PIDP11_USER@\$PIDP11_HOST and run pdp11: the simh console,
-       like the PiDP-11's own desktop entries
+Lines (PiDP-11 and PiDP-8; for con, telcon, vt52, vt52f, vt05, vt100, tek,
+dp3300):
+  dz   telnet to the system's port above (default)
+  con  ssh in and attach to the simh console session: pdp11 on the PiDP-11
+       (as \$PIDP11_USER, like its own desktop entries), pidp8i on the PiDP-8
+       (as \$PIDP8_USER, the account that runs its pidp8i user unit)
 
 Examples:  rpdp type30       PDP-1 Type 30 display
            rpdp vt52          VT-52 on the PiDP-10
@@ -71,12 +78,15 @@ Examples:  rpdp type30       PDP-1 Type 30 display
            rpdp vt52 11 con   VT52 on the PiDP-11's simh console
            rpdp vt100 con     VT100 on the PiDP-11's simh console
            rpdp sim 11        the PiDP-11's simh console in this terminal
+           rpdp vt52 8 con    VT52 on the PiDP-8's console (OS/8)
+           rpdp sim 8         the PiDP-8's console in this terminal
+           rpdp sim 1         the PiDP-1's command port 1040, over ssh
            rpdp telcon 1      telnet window to the PiDP-1 Soroban
 
 Set PIDP_HOST, PIDP11_HOST, PIDP8_HOST, PIDP1_HOST (each defaults to
-PIDP_HOST), PIDP_USER, PIDP11_USER (defaults to PIDP_USER) and any PORT_*
-in /etc/rpdp.conf or ~/.config/rpdp.conf (or the environment) to match
-your setup.
+PIDP_HOST), PIDP_USER, PIDP11_USER, PIDP8_USER and PIDP1_USER (each
+defaults to PIDP_USER) and any PORT_* in /etc/rpdp.conf or ~/.config/rpdp.conf (or the
+environment) to match your setup.
 If you switch Teletypes, leave the first one properly (Ctrl-[, quit) or the
 line stays busy.
 USAGE
@@ -122,7 +132,7 @@ esac
 if [ -z "$sys" ]; then
     case $term in
         vt100) sys=11 ;;               # no VT100 line on the PiDP-10
-        type30|type30b) sys=1 ;;
+        type30|type30b|type30c|type30d|web) sys=1 ;;
         *)     sys=10 ;;
     esac
 fi
@@ -137,14 +147,25 @@ esac
 # port VAR: the PiDP-10 terminal's own port, else the system's single port.
 port() { if [ "$sys" = 10 ]; then echo "$1"; else echo "$sport"; fi; }
 
-user=$PIDP_USER
-[ "$sys" = 11 ] && user=${PIDP11_USER:-$PIDP_USER}
+# Account and simh session command for ssh access (plain rpdp, sim, the con
+# line).  The PiDP-8's pidp8i finds the session of its systemd user unit, so
+# PIDP8_USER has to be the account that unit runs as.
+user=$PIDP_USER ses=
+case $sys in
+    10) ses=pdp ;;
+    11) ses=pdp11  user=${PIDP11_USER:-$PIDP_USER} ;;
+    8)  ses=pidp8i user=${PIDP8_USER:-$PIDP_USER} ;;
+    # The PiDP-1 runs its emulator from systemd units with no screen session;
+    # its console is the command port, 1040, one command per line.  It is
+    # reached from the PiDP-1 itself, so the port stays off the network.
+    1)  ses='ncat localhost 1040' user=${PIDP1_USER:-$PIDP_USER} ;;
+esac
 
 case $line in
     ""|dz) line=dz ;;
     con)
-        if [ "$sys" != 11 ]; then
-            echo "rpdp: line con is PiDP-11 only" >&2; exit 1
+        if [ "$sys" != 11 ] && [ "$sys" != 8 ]; then
+            echo "rpdp: line con is PiDP-11 and PiDP-8 only" >&2; exit 1
         fi
         case $term in
             con|telcon|vt52|vt52f|vt05|vt100|tek|tek4010|dp3300|"") ;;
@@ -155,12 +176,12 @@ case $line in
 esac
 
 # link VAR: set cmd to what the terminal runs: telnet to the port in VAR (see
-# port), or on the con line ssh to the PiDP-11 and attach to its simh console,
-# as the PiDP-11's own desktop entries do with "bash pdp11".
+# port), or on the con line ssh in and attach to the simh console session, as
+# the PiDP-11's own desktop entries do with "bash pdp11".
 link() {
     if [ "$line" = con ]; then
         need ssh openssh-clients
-        cmd=(ssh -t "$user@$host" pdp11)
+        cmd=(ssh -t "$user@$host" "$ses")
     else
         need telnet telnet
         cmd=(telnet "$host" "$(port "$1")")
@@ -170,14 +191,16 @@ link() {
 case $term in
     "")
         need ssh openssh-clients
-        case $sys in
-            10) cmd=pdp   what=PDP-10 ;;
-            11) cmd=pdp11 what=PDP-11 ;;
-            *)  echo "rpdp: no simh session to attach to on system $sys" >&2; exit 1 ;;
-        esac
-        echo "ssh into $host. Assumes the $what simulation is running."
-        echo "Opening the $cmd screen session; Ctrl-A d to leave."
-        exec ssh -t "$user@$host" "$cmd"
+        if [ -z "$ses" ]; then
+            echo "rpdp: no simh session to attach to on system $sys" >&2; exit 1
+        fi
+        echo "ssh into $host. Assumes the PDP-$sys simulation is running."
+        if [ "$sys" = 1 ]; then
+            echo "Opening the PDP-1 command port (1040); Ctrl-C to leave."
+        else
+            echo "Opening the $ses screen session; Ctrl-A d to leave."
+        fi
+        exec ssh -t "$user@$host" "$ses"
         ;;
     pdp6)
         if [ "$sys" != 10 ]; then
@@ -230,14 +253,26 @@ case $term in
         # Foreground: the simh console (Ctrl-E, then quit) is in this terminal.
         exec gt40 "$host" "$PORT_GT40"
         ;;
-    type30|type30b)
+    web)
+        if [ "$sys" != 1 ]; then
+            echo "rpdp: web is PiDP-1 only" >&2; exit 1
+        fi
+        need xdg-open xdg-utils
+        bg xdg-open "http://$host:$PORT_WEB/"
+        ;;
+    type30|type30b|type30c|type30d)
         if [ "$sys" != 1 ]; then
             echo "rpdp: $term is PDP-1 only" >&2; exit 1
         fi
         # p7simES (OpenGL ES) is what the Pi wants; desktops use plain p7sim.
         p7=p7sim; [ "$(uname -m)" = aarch64 ] && p7=p7simES
         need $p7 p7sim
-        if [ "$term" = type30 ]; then p=$PORT_TYPE30; else p=$PORT_TYPE30B; fi
+        case $term in
+            type30)  p=$PORT_TYPE30 ;;
+            type30b) p=$PORT_TYPE30B ;;
+            type30c) p=$PORT_TYPE30C ;;
+            type30d) p=$PORT_TYPE30D ;;
+        esac
         bg $p7 -p "$p" "$host"
         ;;
     tek|tek4010)

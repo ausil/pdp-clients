@@ -1,6 +1,6 @@
 Name:           rpdp
 Version:        1.0
-Release:        5%{?dist}
+Release:        6%{?dist}
 Summary:        Launch terminal simulators connected to a remote PiDP-10
 License:        MIT
 URL:            https://github.com/obsolescence/rpdp
@@ -19,6 +19,7 @@ Requires:       terminal-simulator
 Requires:       p7sim
 Requires:       tek4010
 Requires:       sImlac
+Requires:       xdg-utils
 Requires:       open-simh
 # sty (the Teletype with sounds) comes from the PiDP-10 client support.
 Requires:       pidp10-clients
@@ -51,6 +52,15 @@ install -Dm644 %{SOURCE2} %{buildroot}%{_datadir}/rpdp/ssv22.iml
 %{_datadir}/rpdp/
 
 %changelog
+* Sat Nov 21 2026 Dennis Gilmore <dennis@ausil.us> - 1.0-6
+- PiDP-1: add type30c and type30d (Type 30 screens on ports 3402, 3403)
+  and web, the pdpsrv front end on port 8080
+- PiDP-8: the con line (ssh in and run pidp8i, the console session) and
+  rpdp sim 8, with PIDP8_USER; TSS/8's telnet port 4000 is the only one
+  the PiDP-8 opens, and only when booted into TSS/8
+- PiDP-1: rpdp sim 1, the command port 1040 over ssh, so the port stays
+  off the network; PIDP1_USER
+
 * Fri Nov 20 2026 Dennis Gilmore <dennis@ausil.us> - 1.0-5
 - PiDP-11 terminals take a line: dz (telnet to the DZ11 mux, the default)
   or con (ssh in and run pdp11, the simh console); rpdp vt100 con uses
