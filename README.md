@@ -15,6 +15,7 @@ the COPR project [`ausil/pdp`](https://copr.fedorainfracloud.org/coprs/ausil/pdp
 | `open-simh` | [open-simh/simh](https://github.com/open-simh/simh) | `open-simh-pdp11` (PDP-11 with VT11 display) and `gt40 HOST [PORT]` GT40 terminal launcher |
 | `p7sim` | [aap/p7sim](https://github.com/aap/p7sim) | `p7sim` / `p7simES` P7 phosphor display simulator (PDP-1 Type 30) |
 | `pdp6` | [aap/pdp6](https://github.com/aap/pdp6) | `pdp6-emu` (emulator), `pdp6-tools` (as6, ld6, DECtape/paper tape utilities, mkpty33), `pdp6-panel` (standalone front panel) |
+| `pydecnet` | [pkoning2/pydecnet](https://github.com/pkoning2/pydecnet) | DECnet Phase II/III/IV stack: `pydecnet` node daemon, `ncp`, `dnping`, `tlk`, `rcclient`, `nft` file transfer |
 | `sImlac` | [jdersch/sImlac](https://github.com/jdersch/sImlac) | Imlac PDS-1/PDS-4 emulator (.NET) |
 | `supdup` | [PDP-10/supdup](https://github.com/PDP-10/supdup) | SUPDUP client |
 | `terminal-simulator` | [larsbrinkhoff/terminal-simulator](https://github.com/larsbrinkhoff/terminal-simulator) | VT100 simulation |
@@ -34,6 +35,9 @@ Versioning is date based. Each spec has `%global gitdate YYYYMMDD` and
 `Release: N.%{gitdate}%{?dist}`, and the source tarball is named
 `%{name}-%{gitdate}.tar.bz2`. The tarball is built from upstream HEAD, so it
 is not committed (`.gitignore` excludes `*.tar.bz2`, `*.tar.xz`, `*.src.rpm`).
+The one exception is `pydecnet`: upstream ships real kits (V1.1.1 is the
+latest), so its spec carries `Version: 1.1.1` and its snapshot script archives
+a pinned release commit rather than HEAD.
 
 ## Updating a package
 
@@ -99,6 +103,18 @@ absorbs the change. Current patches:
 - **pdp6** builds with `-std=gnu17` because upstream typedefs `bool`, which
   clashes with the C23 keyword. `fe6/` (real-hardware front end, ARM
   cross-build) and `newemu/` are not packaged.
+- **pydecnet** marks kits in `decnet/version.py` instead of tagging, so
+  `make-git-snapshot.sh` pins the release commit and `update-snapshot.sh`
+  does not apply; on a new kit, run the script with the new ref and bump
+  `Version:` together with `VERSION` and the pinned ref in the script.
+  Upstream's `nft` installs as `%{_libexecdir}/pydecnet/nft`, because
+  nftables owns `/usr/bin/nft`. Optional features come in through
+  `Recommends:`: `python3-daemon` (`--daemon`), `python3-pyyaml` (YAML
+  `--log-config`), `python3-python-pam` (PAM auth for incoming connections),
+  `python3-pyserial` (async DDCMP on a UART) and `libpcap` (Ethernet
+  links); the `uart` extra's Adafruit_BBIO is not in Fedora. The 988-test
+  unittest suite is not run at build time — three tests depend on live DNS
+  behaviour.
 - **open-simh** builds only the `pdp11` simulator, with SDL2 for the VT11
   display.  It is installed as `open-simh-pdp11` because other packages
   already own `/usr/bin/pdp11`.  `gt40` and `gt40.ini` are kept in the repo;
