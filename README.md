@@ -9,10 +9,16 @@ the COPR project [`ausil/pdp`](https://copr.fedorainfracloud.org/coprs/ausil/pdp
 
 | Directory | Upstream | Provides |
 |---|---|---|
+| `arpanet-zoo` | [aap/arpanet-zoo](https://github.com/aap/arpanet-zoo) | `arpa`: a simulated 1970s ARPANET, eight IMPs and nine hosts under emulation; runs on the simulator packages below |
+| `ka10-simh` | [aap/ka10-simh](https://github.com/aap/ka10-simh) (branch fable/imp) | `pdp10-ka/ki/kl` with the ARPANET IMP interfaces, in `/usr/libexec/arpanet-zoo` |
+| `dps8m` | [dps8m/dps8m](https://gitlab.com/dps8m/dps8m) | `dps8` DPS-8/M (Multics) simulator, in `/usr/libexec/arpanet-zoo` |
+| `macro11` | [Rhialto/macro11](https://gitlab.com/Rhialto/macro11) | MACRO-11 assembler (and `dumpobj`), in `/usr/libexec/arpanet-zoo` |
+| `linux-ncp` | [larsbrinkhoff/linux-ncp](https://github.com/larsbrinkhoff/linux-ncp) | `ncpd` and the `ncp-*` clients (TENEX fixes, FTP, mail server), in `/usr/libexec/linux-ncp` |
 | `chaosnet-bridge` | [bictorv/chaosnet-bridge](https://github.com/bictorv/chaosnet-bridge/) | Chaosnet bridge between implementations |
 | `chaosnet-tools` | [Chaosnet/chaosnet-tools](https://github.com/Chaosnet/chaosnet-tools) | TCP gateway, MLDEV file transfer, SEND, RTAPE |
 | `rpdp` | [obsolescence/rpdp](https://github.com/obsolescence/rpdp) (scripts only) | `rpdp` launcher for terminals connected to a remote PiDP-10, -11, -8 or -1; config in `/etc/rpdp.conf` |
-| `open-simh` | [open-simh/simh](https://github.com/open-simh/simh) | `open-simh-pdp11` (PDP-11 with VT11 display) and `gt40 HOST [PORT]` GT40 terminal launcher |
+| `pidp11-webdesktop` | [cdaters/pidp11-webdesktop](https://github.com/cdaters/pidp11-webdesktop) | `pidp11-webdesktop` mock browser desktop, `pidp11-webdesktop-service` companion service + disabled systemd unit |
+| `open-simh` | [open-simh/simh](https://github.com/open-simh/simh) | `open-simh-pdp11` (PDP-11 with VT11 display) and `gt40 HOST [PORT]` GT40 terminal launcher; `h316` and the II-equipped `pdp11` in `/usr/libexec/arpanet-zoo` for arpanet-zoo |
 | `p7sim` | [aap/p7sim](https://github.com/aap/p7sim) | `p7sim` / `p7simES` P7 phosphor display simulator (PDP-1 Type 30) |
 | `pdp6` | [aap/pdp6](https://github.com/aap/pdp6) | `pdp6-emu` (emulator), `pdp6-tools` (as6, ld6, DECtape/paper tape utilities, mkpty33), `pdp6-panel` (standalone front panel) |
 | `pydecnet` | [pkoning2/pydecnet](https://github.com/pkoning2/pydecnet) | DECnet Phase II/III/IV stack: `pydecnet` node daemon, `ncp`, `dnping`, `tlk`, `rcclient`, `nft` file transfer |
@@ -50,7 +56,7 @@ a pinned release commit rather than HEAD.
 For each package it:
 
 1. runs `make-git-snapshot.sh` to make `PACKAGE-YYYYMMDD.tar.bz2` (and
-   `make-nuget-cache.sh` if the package has one),
+   `make-nuget-cache.sh` or `make-offline-bundle.sh` if the package has one),
 2. sets `%global gitdate` to today,
 3. bumps the leading number of `Release:`,
 4. adds a `%changelog` entry (`-m` sets the message),
@@ -66,10 +72,11 @@ It needs `fedpkg`, `rpmdev-packager` (falls back to git config), and
 
 ## Building
 
-Test in mock before sending anything to COPR:
+Test in mock before sending anything to COPR, on one arch; a `noarch`
+package has only the one RPM, so that suffices, while an arch-specific
+package should get a run per arch it claims to support:
 
     mock -r fedora-45-aarch64 --rebuild PACKAGE/PACKAGE-*.src.rpm
-    mock -r fedora-45-x86_64  --rebuild PACKAGE/PACKAGE-*.src.rpm
 
 Then submit the SRPM:
 
@@ -91,7 +98,24 @@ absorbs the change. Current patches:
 - `sImlac`: port to .NET 10 for Linux, the case-invert option, and a fix for
   a telnet read-lock crash.
 - `chaosnet-bridge`: let `CFLAGS` be overridden.
+- `arpanet-zoo`: three fork commits (`ausil/arpanet-zoo`, branch
+  `support-FHS`): `make install` to FHS paths with the state marker,
+  sysusers/tmpfiles and the systemd units; the preference for the
+  packaged simulators; and the h316 terminator patch.  Regenerate with
+  `git -C ~/code/pdp/arpanet-zoo format-patch -3` (commits there are
+  gpg-signed as everywhere else — never `commit.gpgsign=false`).
+- `ka10-simh`: aap's seven-patch IMP/WAITS series from arpanet-zoo's
+  `network.json` (`git am` series, keep in step).
+- `linux-ncp`: aap's three patches from arpanet-zoo (TENEX fixes, FTP
+  client, mail server; closing dead connections).
+- `open-simh`: aap's six h316/pdp11 patches from arpanet-zoo (the IMP
+  emulator and the ISI II device) plus our `h316-hi-mod-terminator.patch`
+  (`SET HI1 DISABLED` ran off the un-terminated HI modifier table and
+  crashed on aarch64; reported upstream, also in the arpanet-zoo fork's
+  apply set).
 - `terminal-simulator`: recover when the audio backend never drains its queue.
+- `pidp11-webdesktop`: run the systemd unit from `/usr/bin` instead of the
+  `/opt/pidp11-webdesktop` layout upstream's own installer scripts use.
 
 ## Notes on specific packages
 
@@ -121,6 +145,32 @@ absorbs the change. Current patches:
   the settings follow pidp10's `conf/gt40.simh`, with the DL11 connecting to
   HOST:PORT (default 10019).  It requires `pidp10-clients`
   for the GT40 bootstrap ROM, `bootvt.img`.
+- **pidp11-webdesktop** ships the Go service and its compiled browser assets,
+  which upstream generates on demand.  `make-offline-bundle.sh` (needs network,
+  `nodejs` >= 22.18 and `golang`) runs `npm run build:server` and
+  `go mod vendor`, and puts the results in `pidp11-webdesktop-offline-YYYYMMDD.tar.xz`
+  as `static/` (for the `go:embed` in `internal/web/assets.go`) and `vendor/`.
+  Since the spec never runs npm, the RPM build needs only `golang` and therefore
+  builds on riscv64, where the Vite 8/rolldown frontend could not be built at all
+  (no riscv64 `@rolldown/binding-*` or `lightningcss-*` binaries).  `%check` runs
+  `go test ./...`.  Only `cmd/webdesktop` and `cmd/webdesktop-service` are
+  packaged; the rest of `cmd/` is laboratory fixtures.  The unit is installed
+  disabled and needs provisioning before it starts.  See `pidp11-webdesktop/README.md`.
+- **arpanet-zoo** runs from `%{_datadir}/arpanet-zoo` read-only (fork
+  patches add upstream's missing `make install` and a marker that keeps
+  all state in `%{_sharedstatedir}/arpanet-zoo`, owned by the `arpanet`
+  sysusers user); four systemd units (network, per-machine `@MACHINE`,
+  web, rendezvous) install disabled, and upgrades never restart them — a
+  cold start boots eight IMPs and nine hosts.  Nothing is compiled or
+  cloned to run: the simulators are the sister packages (`ka10-simh`,
+  `open-simh`, `dps8m`, `macro11`, `linux-ncp`), whose programs land in
+  `%{_libexecdir}/arpanet-zoo` where `arpa` looks first — never on PATH,
+  since a distro `pdp10-ka` (the PiDP-10's) has no IMP device; `ARPA_LIBEXEC`
+  and `ARPA_LINUXNCP` name other locations.  `arpa build` and `arpa
+  images fetch` (system builders, disks) still reach the network at run
+  time.  Keep the sister packages' snapshots in step with
+  `network.json`'s pins.  Upstream ships no license file (`License:
+  UNKNOWN`).  See `arpanet-zoo/README.md`.
 - **rpdp** is a noarch package of sources kept in the repo (launcher script,
   `rpdp.conf`, `ssv22.iml` from obsolescence/rpdp), not a git snapshot, so
   `update-snapshot.sh` does not apply. It ships no binaries. It requires

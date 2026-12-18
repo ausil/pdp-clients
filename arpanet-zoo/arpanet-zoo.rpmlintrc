@@ -1,0 +1,29 @@
+# rpmlint exceptions for arpanet-zoo.  rpmlint loads it when it sits in the
+# same directory as the package/spec being checked, otherwise pass it with
+# "rpmlint -r arpanet-zoo.rpmlintrc ...".  Everything filtered is
+# intentional; invalid-license UNKNOWN is left visible on purpose: upstream
+# ships no license file yet.
+
+# tmux, json, sudo, systemctl, prebuilt, usr: jargon the spellchecker
+# does not know
+addFilter("spelling-error ")
+
+# the snapshot tarball is built by make-git-snapshot.sh from upstream HEAD,
+# like every other package in this repo
+addFilter("invalid-url ")
+
+# .arpanet-zoo-install: upstream's marker naming the state directory, read
+# by arpa to keep every write out of the read-only tree
+addFilter("hidden-file-or-dir .*/\.arpanet-zoo-install")
+
+# /var/lib/arpanet-zoo belongs to tmpfiles and the units' StateDirectory=,
+# deliberately not owned by the package
+addFilter("tmpfile-not-in-filelist ")
+
+# arpa is documented by `arpa` (usage) and the README/doc tree in
+# %{_datadir}; the docs ship inside the datadir tree, untagged
+addFilter("no-manual-page-for-binary ")
+addFilter("no-documentation")
+
+# nothing to compile: python and data, installed by make install
+addFilter("no-%build-section")

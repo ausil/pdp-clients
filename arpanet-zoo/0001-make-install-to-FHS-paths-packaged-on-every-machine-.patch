@@ -1,0 +1,810 @@
+From 24c16479440a5497a3d195b022807e922d61361f Mon Sep 17 00:00:00 2001
+From: Dennis Gilmore <dennis@ausil.us>
+Date: Wed, 16 Dec 2026 23:07:32 -0600
+Subject: [PATCH 1/3] make install to FHS paths: packaged on every machine, run
+ by systemd
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+I want to support packaging up the software in distribution standard
+ways for users whould would like to just install, do a little
+configuration and run things. This series adds the ability to do that
+while not breaking anything in use today.
+
+Run from a checkout stays the design case and is unchanged; this adds
+another way to live: make install puts the tree read-only in
+/usr/share/arpanet-zoo (arpa in bin), and everything that changes —
+run/, the *.local.json — goes to a state tree, /var/lib/arpanet-zoo
+(ARPA_STATE, or XDG_STATE_HOME for a user who cannot write it), chosen
+by the marker the install leaves in the tree.  Install the same package
+on every machine (rpm, deb, whatever packs it) and say "repo": null in
+the machines table: the agent over ssh is then the arpa on that
+machine's PATH, so no checkout must be deployed and nothing is ever
+written into the package's files.  dist/systemd carries the units (the
+network, one machine, the web control room, the rendezvous server)
+that run as the arpanet user over that state tree.
+
+Signed-off-by: Dennis Gilmore <dennis@ausil.us>
+---
+ Makefile                                    | 76 +++++++++++++++++
+ README.md                                   | 60 ++++++++++++-
+ arpa                                        | 94 +++++++++++++++++----
+ dist/systemd/arpanet-zoo-rendezvous.service | 32 +++++++
+ dist/systemd/arpanet-zoo-web.service        | 32 +++++++
+ dist/systemd/arpanet-zoo.service            | 43 ++++++++++
+ dist/systemd/arpanet-zoo.sysusers           |  4 +
+ dist/systemd/arpanet-zoo.tmpfiles           |  6 ++
+ dist/systemd/arpanet-zoo@.service           | 35 ++++++++
+ doc/design.md                               |  6 ++
+ lib/arpalink.py                             | 18 +++-
+ lib/arparemote.py                           | 13 ++-
+ lib/arpaview.py                             |  3 +-
+ lib/arpaweb.py                              |  2 +-
+ lib/arpazoo.py                              | 83 ++++++++++++++++--
+ 15 files changed, 472 insertions(+), 35 deletions(-)
+ create mode 100644 Makefile
+ create mode 100644 dist/systemd/arpanet-zoo-rendezvous.service
+ create mode 100644 dist/systemd/arpanet-zoo-web.service
+ create mode 100644 dist/systemd/arpanet-zoo.service
+ create mode 100644 dist/systemd/arpanet-zoo.sysusers
+ create mode 100644 dist/systemd/arpanet-zoo.tmpfiles
+ create mode 100644 dist/systemd/arpanet-zoo@.service
+
+diff --git a/Makefile b/Makefile
+new file mode 100644
+index 0000000..7f59364
+--- /dev/null
++++ b/Makefile
+@@ -0,0 +1,76 @@
++# arpanet-zoo — installing.
++#
++# Nothing is needed to run from a checkout (the design case: clone it where
++# you like, e.g. /opt/arpanet-zoo, and run ./arpa): the tree is writable and
++# is the state tree (run/, network.local.json, links.local.json).
++#
++# These targets install the same tree into FHS locations instead:
++#
++#   make install                        # $(PREFIX)=/usr/local
++#   make install PREFIX=/usr
++#   make install DESTDIR=$(PWD)/pkg PREFIX=/usr   # for packages
++#   make uninstall
++#
++# Layout:
++#
++#   $(BINDIR)/arpa            a launcher (sets ARPA_HOME, execs python3)
++#   $(DATADIR)                the tree: arpa, lib/, cages/, tools/, web/,
++#                             tests/, examples/, doc/, patches/, *.json
++#   $(STATEDIR)               what changes: run/ (gen, ext, tmux, logs, the
++#                             profile pointer), network.local.json,
++#                             profiles.local.json, links.local.json
++#
++# The installed tree is read-only by intent: arpa finds the marker
++# .arpanet-zoo-install (which names STATEDIR) and keeps everything else out
++# of it.  A user who cannot write STATEDIR falls back to
++# $XDG_STATE_HOME/arpanet-zoo (default ~/.local/state); set ARPA_STATE to
++# choose the state tree explicitly.  Deployments to other machines
++# (arpa deploy) still want a real checkout.
++
++PREFIX      ?= /usr/local
++BINDIR      ?= $(PREFIX)/bin
++DATADIR     ?= $(PREFIX)/share/arpanet-zoo
++STATEDIR    ?= /var/lib/arpanet-zoo
++SYSTEMDDIR  ?= $(PREFIX)/lib/systemd/system
++SYSUSERSDIR ?= $(PREFIX)/lib/sysusers.d
++TMPFILESDIR ?= $(PREFIX)/lib/tmpfiles.d
++PYTHON      ?= python3
++
++DATA = arpa README.md network.json images.json profiles.json \
++       lib cages tools tests web examples doc patches dist
++
++.PHONY: all install uninstall check clean
++
++all:
++	@echo 'run ./arpa from this checkout, or: make install'
++
++install: install-systemd
++	install -d $(DESTDIR)$(DATADIR) $(DESTDIR)$(BINDIR) $(DESTDIR)$(STATEDIR)
++	cp -a $(DATA) $(DESTDIR)$(DATADIR)/
++	find $(DESTDIR)$(DATADIR) -name __pycache__ -type d -prune -exec rm -rf {} +
++	rm -f $(DESTDIR)$(DATADIR)/*.local.json
++	printf '%s\n' '$(STATEDIR)' > $(DESTDIR)$(DATADIR)/.arpanet-zoo-install
++	printf '#!/bin/sh\nARPA_HOME="$${ARPA_HOME:-$(DATADIR)}"\nexec $(PYTHON) "$$ARPA_HOME/arpa" "$$@"\n' \
++		> $(DESTDIR)$(BINDIR)/arpa
++	chmod 755 $(DESTDIR)$(BINDIR)/arpa
++
++# the units, the arpanet user and the state directory (the package's install
++# script runs systemd-sysusers and systemd-tmpfiles --create; enable the
++# units yourself: systemctl enable --now arpanet-zoo arpanet-zoo-web)
++install-systemd:
++	install -d $(DESTDIR)$(SYSTEMDDIR) $(DESTDIR)$(SYSUSERSDIR) $(DESTDIR)$(TMPFILESDIR)
++	install -m 644 dist/systemd/*.service $(DESTDIR)$(SYSTEMDDIR)/
++	install -m 644 dist/systemd/*.sysusers $(DESTDIR)$(SYSUSERSDIR)/
++	install -m 644 dist/systemd/*.tmpfiles $(DESTDIR)$(TMPFILESDIR)/
++
++uninstall:
++	rm -rf $(DESTDIR)$(DATADIR) $(DESTDIR)$(BINDIR)/arpa
++	rm -f $(DESTDIR)$(SYSTEMDDIR)/arpanet-zoo*.service \
++	      $(DESTDIR)$(SYSUSERSDIR)/arpanet-zoo.sysusers \
++	      $(DESTDIR)$(TMPFILESDIR)/arpanet-zoo.tmpfiles
++
++check:
++	./arpa test
++
++clean:
++	find lib tools tests -name __pycache__ -type d -prune -exec rm -rf {} +
+diff --git a/README.md b/README.md
+index 06cdfff..99cfe56 100644
+--- a/README.md
++++ b/README.md
+@@ -271,6 +271,58 @@ whatever state the console is in.
+ `run` is a symlink (here to `/var/tmp/arpanet-zoo`) or a directory;
+ `ARPA_RUN=dir` or `"runtime"` in an overlay puts it elsewhere.
+ 
++## Installing (FHS) — or just run it from a checkout
++
++Running from a checkout is the design case and needs nothing: clone it where
++you like (say `/opt/arpanet-zoo`) and run `./arpa` there — the tree is
++writable and holds its own state (`run/`, `network.local.json`,
++`profiles.local.json`, `links.local.json`).
++
++`make install` instead puts the same tree into FHS locations:
++
++    make install                         # PREFIX=/usr/local
++    make install PREFIX=/usr             # the packaging way
++    make install DESTDIR=$PWD/pkg PREFIX=/usr STATEDIR=/var/lib/arpanet-zoo
++
++    /usr/bin/arpa                a launcher: sets ARPA_HOME, execs python3
++    /usr/share/arpanet-zoo/      the tree: arpa, lib/, cages/, tools/, web/,
++                                 tests/, examples/, doc/, patches/, *.json
++    /var/lib/arpanet-zoo/        what changes: run/ (gen, ext, tmux, logs, the
++                                 profile pointer), the *.local.json
++
++The installed tree is read-only by intent: `make install` writes the marker
++`.arpanet-zoo-install` naming the state directory, and arpa then keeps every
++write out of the tree.  A user who cannot write the state directory falls
++back to `$XDG_STATE_HOME/arpanet-zoo` (default `~/.local/state`); set
++`ARPA_STATE=dir` to choose it, `ARPA_HOME=dir` to name the tree (the
++launcher sets it).  `make uninstall` removes the tree and the launcher (not
++the state).  Everything else is as in this README, with `arpa` on the PATH.
++`arpa deploy` to other machines wants a real checkout (it rsyncs the
++working tree) — or the same package on both sides, see "Several machines"
++below: `"repo": null` in `machines` uses the installed `arpa` there instead
++of a deployed checkout.  `arpa images pack --manifest` (which edits
++images.json) always wants a checkout.
++
++The package also carries the systemd units (`dist/systemd/`, installed to
++`/usr/lib/systemd/system`) and the `arpanet` user (sysusers) and state
++directory (tmpfiles); everything runs as that user, so set the operator's
++choices as it:
++
++    systemctl enable --now arpanet-zoo          # arpa up all, arpa down all on stop
++    systemctl enable --now arpanet-zoo-web      # the control room (doc/web.md)
++    sudo -u arpanet arpa use NAME               # the profile it will run
++    sudo -u arpanet arpa build                  # the simulators (into the state dir)
++    sudo -u arpanet arpa images fetch           # the disks
++
++Nodes on other machines are driven over ssh from the control (those machines
++need no unit); or enable `arpanet-zoo@MACHINE` on each, which starts only
++that machine's nodes (`ARPA_MACHINE`, no ssh out) — the hosts retry, so the
++net comes up as the last IMP does.  `arpanet-zoo-rendezvous` runs the
++rendezvous server for lines through NAT (one public machine).  The nodes (the
++tmux server and the simulators) live in the service's cgroup: `systemctl
++stop` halts the systems properly, and whatever ignores its HALT goes with
++the cgroup when the stop times out.
++
+ ## Profiles: choosing a configuration
+ 
+ A *profile* is a named list of overlay files (`profiles.json`, and your own
+@@ -474,7 +526,13 @@ machines and say where nodes run, in an overlay (machine-specific, so a
+ 
+ `address` is the IPv4 address the other machines reach it by (and that its
+ datagrams come from); ssh to the other machine must work without a
+-password.  Then, on the control machine:
++password.  Instead of deploying a checkout to each machine, you can install
++the **same package everywhere** (`make install PREFIX=/usr`, whatever packs
++it: rpm, deb) and say so: `"repo": null` in the machine's entry (with
++`"runtime"` naming its state directory) — the agent over ssh is then the
++`arpa` on its PATH, `arpa deploy` copies no tree there, and every machine
++must carry the same version (each runs its own arpa).  Then, on the control
++machine:
+ 
+     arpa machines                 # reachable? deployed? which programs are there
+     arpa deploy soma              # this checkout, the simulators built here, SRI-AI's disks
+diff --git a/arpa b/arpa
+index a91b0fc..7335c25 100755
+--- a/arpa
++++ b/arpa
+@@ -59,7 +59,10 @@ Joining lines through NAT (doc/design.md, Joining lines through NAT):
+ The network is the current profile's files (arpa profiles; by default
+ network.json, then network.local.json if it exists, never committed), or the
+ files in ARPA_NETWORK=file[:file...], which overrides the profile.  ARPA_PORTOFFSET
+-shifts every port, ARPA_RUN moves the runtime directory.  README.md has more.
++shifts every port, ARPA_RUN moves the runtime directory.  Run from a checkout
++as designed, or installed into FHS locations (the Makefile: the tree to
++/usr/share/arpanet-zoo, arpa to /usr/bin, what changes to /var/lib/arpanet-zoo);
++ARPA_HOME names the installed tree, ARPA_STATE the state tree.  README.md has more.
+ """
+ 
+ import json
+@@ -71,7 +74,23 @@ import sys
+ import threading
+ import time
+ 
+-sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), 'lib'))
++def _find_lib():
++    """lib/ of a checkout (the design case, e.g. /opt/arpanet-zoo), or of an
++    installed tree (the Makefile: ARPA_HOME, /usr/local/share, /usr/share)."""
++    cands = []
++    if os.environ.get('ARPA_HOME'):
++        cands.append(os.path.join(os.environ['ARPA_HOME'], 'lib'))
++    cands.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), 'lib'))
++    cands += ['/usr/local/share/arpanet-zoo/lib', '/usr/share/arpanet-zoo/lib']
++    for d in cands:
++        if os.path.isfile(os.path.join(d, 'arpazoo.py')):
++            sys.path.insert(0, d)
++            return
++    sys.exit('arpa: cannot find lib/arpazoo.py: run it from a checkout, '
++             'or set ARPA_HOME to the installed tree (see the Makefile)')
++
++
++_find_lib()
+ import arpazoo as Z  # noqa: E402
+ import arparemote as R  # noqa: E402
+ 
+@@ -934,9 +953,13 @@ def c_machines(net, args):
+             r = R.Remote(net, m)
+             t0 = time.time()
+             try:
+-                x = r.shell('cd %s 2>/dev/null && test -x arpa && echo deployed; test -d %s && echo runtime; '
++                if m.repo:
++                    head = 'cd %s 2>/dev/null && test -x arpa && echo deployed; ' % r.repo()
++                else:
++                    head = 'command -v %s >/dev/null && echo deployed; ' % shlex.quote(m.arpa)
++                x = r.shell(head + 'test -d %s && echo runtime; '
+                             'uname -srm; %s -V; for p in tmux rsync nc xz git gcc make; do command -v $p >/dev/null '
+-                            '&& printf "%%s " $p; done; echo' % (r.repo(), shlex.quote(r.runtime), m.python), timeout=15)
++                            '&& printf "%%s " $p; done; echo' % (shlex.quote(r.runtime), m.python), timeout=15)
+                 e['reachable'] = x.returncode != 255
+                 e['ssh_ms'] = int((time.time() - t0) * 1000)
+                 lines = x.stdout.splitlines()
+@@ -964,7 +987,9 @@ def c_machines(net, args):
+             else:
+                 print('           reachable (%d ms), %s, %s; %s; programs: %s' % (
+                     e['ssh_ms'], e['system'], e['python'],
+-                    'deployed' if e['deployed'] else 'NOT deployed (arpa deploy %s)' % e['name'],
++                    'deployed' if e['deployed'] else
++                    ('no arpa on the PATH (install the package)' if not net.machines[e['name']].repo else
++                     'NOT deployed (arpa deploy %s)' % e['name']),
+                     ' '.join(e['programs'])))
+ 
+ 
+@@ -985,6 +1010,30 @@ def deploy_plan(net, m, sources):
+     return nodes, list(done.values())
+ 
+ 
++def repo_files():
++    """The tree's file list for rsync: git's tracked and new files (from a
++    checkout), or the top of the installed tree (the Makefile's DATA: from
++    the installed tree, where there is no git)."""
++    q = subprocess.run(['git', 'ls-files', '-co', '--exclude-standard'], cwd=Z.REPO, capture_output=True,
++                       text=True)
++    if q.returncode == 0 and q.stdout.strip():
++        return q.stdout
++    if not Z.INSTALLED:
++        Z.die('%s: not a git checkout: deploy from a checkout, or package the same arpa onto both sides '
++              '("repo": null in "machines")' % Z.REPO)
++    out = []
++    for top in Z.INSTALLED_TOP:
++        d = os.path.join(Z.REPO, top)
++        if os.path.isfile(d):
++            out.append(top)
++        elif os.path.isdir(d):
++            for root, dirs, fs in os.walk(d):
++                dirs[:] = sorted(x for x in dirs if x != '__pycache__')
++                out += [os.path.relpath(os.path.join(root, f), Z.REPO) for f in sorted(fs)
++                        if not f.endswith('.pyc') and not f.endswith('.local.json')]
++    return '\n'.join(out) + '\n'
++
++
+ def c_deploy(net, args):
+     o, rest = opts(args, '--sources', '--disks', '--dry-run', '--no-build')
+     if len(rest) != 1 or rest[0] not in net.machines:
+@@ -994,7 +1043,10 @@ def c_deploy(net, args):
+         Z.die('%s is this machine' % m)
+     r = R.Remote(net, m)
+     dry = ['--dry-run'] if o['--dry-run'] else []
+-    x = r.shell('mkdir -p %s %s/net && cd %s && pwd && uname -sm' % (r.repo(), shlex.quote(r.runtime), r.repo()),
++    mk = [shlex.quote(r.runtime), shlex.quote(r.runtime) + '/net']
++    if r.repo():
++        mk += [r.repo(), r.repo() + '/net']
++    x = r.shell('mkdir -p %s && cd %s && pwd && uname -sm' % (' '.join(mk), r.repo() or shlex.quote(r.runtime)),
+                 timeout=20)
+     if x.returncode:
+         Z.die('%s: %s' % (m, (x.stderr or x.stdout).strip()))
+@@ -1005,21 +1057,27 @@ def c_deploy(net, args):
+         Z.die('%s is %s, this machine %s: the programs built here do not run there.  '
+               'arpa deploy %s --sources (built there with its own compiler)' % (m, there.strip(), here, m))
+     t0 = time.time()
+-    # 1. the checkout: tracked files and new ones, not the ignored
+-    files = subprocess.run(['git', 'ls-files', '-co', '--exclude-standard'], cwd=Z.REPO, capture_output=True,
+-                           text=True).stdout
+-    print('%s: checkout -> %s:%s' % (m, m.ssh, rrepo), flush=True)
+-    p = subprocess.run(['rsync', '-e', r.rsync_e(), '-a', '--files-from=-', '--stats'] + dry + [Z.REPO + '/',
+-                        r.dest(rrepo + '/')], input=files, capture_output=True, text=True)
+-    if p.returncode:
+-        Z.die('rsync of the checkout: %s' % p.stderr.strip())
+-    # the secrets of the joining lines whose bridges run there (never in git)
++    # 1. the checkout: tracked files and new ones, not the ignored; none when
++    # the machine runs the packaged arpa ("repo": null): the same version there
++    if r.repo():
++        files = repo_files()
++        print('%s: checkout -> %s:%s' % (m, m.ssh, rrepo), flush=True)
++        p = subprocess.run(['rsync', '-e', r.rsync_e(), '-a', '--files-from=-', '--stats'] + dry + [Z.REPO + '/',
++                            r.dest(rrepo + '/')], input=files, capture_output=True, text=True)
++        if p.returncode:
++            Z.die('rsync of the checkout: %s' % p.stderr.strip())
++    else:
++        print('%s: the packaged arpa there: no tree to copy (keep the machines on one version)' % m, flush=True)
++    # the secrets of the joining lines whose bridges run there (never in git);
++    # where the arpa there reads them: its checkout, or its runtime directory
+     import arpalink
+     lp = arpalink.links_path()
+-    if os.path.exists(lp) and os.path.dirname(os.path.realpath(lp)) == os.path.realpath(Z.REPO) and \
++    ldir = os.path.dirname(os.path.realpath(lp))
++    if os.path.exists(lp) and ldir in (os.path.realpath(Z.REPO), os.path.realpath(Z.STATE)) and \
+             any(ln.get('via') for ln in net.lines):
+-        print('%s: %s (the links\' secrets, mode 600)' % (m, os.path.basename(lp)), flush=True)
+-        q = r.rsync(['-a', '--chmod=F600'] + dry + [lp, r.dest(rrepo + '/' + os.path.basename(lp))], quiet=True)
++        dest = os.path.join(r.repo() or r.runtime, os.path.basename(lp))
++        print('%s: %s (the links\' secrets, mode 600)' % (m, dest), flush=True)
++        q = r.rsync(['-a', '--chmod=F600'] + dry + [lp, r.dest(dest)], quiet=True)
+         if q.returncode:
+             Z.die('rsync of %s: %s' % (lp, q.stderr.strip()))
+     nodes, plan = deploy_plan(net, m, o['--sources'])
+diff --git a/dist/systemd/arpanet-zoo-rendezvous.service b/dist/systemd/arpanet-zoo-rendezvous.service
+new file mode 100644
+index 0000000..fa9b3ca
+--- /dev/null
++++ b/dist/systemd/arpanet-zoo-rendezvous.service
+@@ -0,0 +1,32 @@
++# arpanet-zoo under systemd: the rendezvous server for joining lines through
++# NAT (doc/design.md, Joining lines through NAT).  Run this ONE public
++# machine, not every one; peers point their "link new --rendezvous HOST:PORT"
++# at it.  Shares secrets per line (links.local.json); --relay only if some
++# peer's NAT cannot be punched and you accept relaying its traffic.
++#
++#   systemctl enable --now arpanet-zoo-rendezvous
++#
++# Ports and the relay: a drop-in with
++#   [Service]
++#   Environment=ARPA_RDV_FLAGS=--port 9999 --relay
++
++[Unit]
++Description=arpanet-zoo: the rendezvous server (arpa rendezvous)
++Documentation=file:/usr/share/arpanet-zoo/doc/design.md
++Wants=network-online.target
++After=network-online.target
++
++[Service]
++Type=simple
++User=arpanet
++Group=arpanet
++StateDirectory=arpanet-zoo
++RuntimeDirectory=arpanet-zoo
++Environment=ARPA_STATE=/var/lib/arpanet-zoo
++Environment=HOME=/var/lib/arpanet-zoo
++Environment=XDG_RUNTIME_DIR=/run/arpanet-zoo
++ExecStart=/usr/bin/arpa rendezvous $ARPA_RDV_FLAGS
++TimeoutStopSec=30
++
++[Install]
++WantedBy=multi-user.target
+diff --git a/dist/systemd/arpanet-zoo-web.service b/dist/systemd/arpanet-zoo-web.service
+new file mode 100644
+index 0000000..89f362f
+--- /dev/null
++++ b/dist/systemd/arpanet-zoo-web.service
+@@ -0,0 +1,32 @@
++# arpanet-zoo under systemd: the control room in a browser (doc/web.md).
++# The server shows and runs the nodes (it asks before anything destructive);
++# it ends on SIGTERM (its run/web.pid is what arpa web --stop reads).
++#
++#   systemctl enable --now arpanet-zoo-web
++#
++# Listen elsewhere than localhost: a drop-in with
++#   [Service]
++#   Environment=ARPA_WEB_FLAGS=--bind 0.0.0.0 --port 8080
++
++[Unit]
++Description=arpanet-zoo: the control room (arpa web)
++Documentation=file:/usr/share/arpanet-zoo/doc/web.md
++Wants=network-online.target
++After=network-online.target arpanet-zoo.service
++
++[Service]
++Type=simple
++User=arpanet
++Group=arpanet
++StateDirectory=arpanet-zoo
++RuntimeDirectory=arpanet-zoo
++Environment=ARPA_STATE=/var/lib/arpanet-zoo
++Environment=HOME=/var/lib/arpanet-zoo
++Environment=XDG_RUNTIME_DIR=/run/arpanet-zoo
++ExecStart=/usr/bin/arpa web $ARPA_WEB_FLAGS
++# the server handles SIGTERM itself (it lets running jobs end); give it a
++# minute before the cgroup goes
++TimeoutStopSec=60
++
++[Install]
++WantedBy=multi-user.target
+diff --git a/dist/systemd/arpanet-zoo.service b/dist/systemd/arpanet-zoo.service
+new file mode 100644
+index 0000000..667a8fd
+--- /dev/null
++++ b/dist/systemd/arpanet-zoo.service
+@@ -0,0 +1,43 @@
++# arpanet-zoo under systemd: the whole network as a service on the control
++# machine.  `up all` starts the IMPs and then the hosts (each in a window of
++# arpa's own tmux server, which lives in this service's cgroup); `down all`
++# halts the systems properly and then the IMPs.  When the stop ends, any
++# node that ignored its HALT goes with the cgroup (KillMode=control-group).
++#
++#   systemctl enable --now arpanet-zoo
++#
++# The operator's choice (which profile, network.local.json, links.local.json,
++# the built simulators, the installed disks) all live in the state directory
++# /var/lib/arpanet-zoo, owned by the arpanet user (sysusers/tmpfiles); set it
++# once as that user:  sudo -u arpanet arpa use NAME; sudo -u arpanet arpa build
++# ...; sudo -u arpanet arpa images fetch
++#
++# Nodes that run on OTHER machines are driven over ssh from here (see the
++# machines in the description); those machines need no unit of their own —
++# or run arpanet-zoo@MACHINE there and arpa up @MACHINE only.
++
++[Unit]
++Description=arpanet-zoo: the simulated ARPANET
++Documentation=file:/usr/share/arpanet-zoo/README.md
++Wants=network-online.target
++After=network-online.target
++
++[Service]
++Type=oneshot
++RemainAfterExit=yes
++User=arpanet
++Group=arpanet
++StateDirectory=arpanet-zoo
++RuntimeDirectory=arpanet-zoo
++Environment=ARPA_STATE=/var/lib/arpanet-zoo
++Environment=HOME=/var/lib/arpanet-zoo
++Environment=XDG_RUNTIME_DIR=/run/arpanet-zoo
++ExecStart=/usr/bin/arpa up all
++ExecStop=/usr/bin/arpa down all
++# a cold start boots eight IMPs and nine hosts (Multics alone takes minutes);
++# a proper halt waits for every system to come down on its own
++TimeoutStartSec=infinity
++TimeoutStopSec=900
++
++[Install]
++WantedBy=multi-user.target
+diff --git a/dist/systemd/arpanet-zoo.sysusers b/dist/systemd/arpanet-zoo.sysusers
+new file mode 100644
+index 0000000..03187e1
+--- /dev/null
++++ b/dist/systemd/arpanet-zoo.sysusers
+@@ -0,0 +1,4 @@
++# the arpanet user the arpanet-zoo services run as (the package's install
++# runs this via systemd-sysusers); no password, no login shell, and its HOME
++# is the state directory the units set with StateDirectory=
++u arpanet - "arpanet-zoo operator" /var/lib/arpanet-zoo /sbin/nologin
+diff --git a/dist/systemd/arpanet-zoo.tmpfiles b/dist/systemd/arpanet-zoo.tmpfiles
+new file mode 100644
+index 0000000..b0b6d4c
+--- /dev/null
++++ b/dist/systemd/arpanet-zoo.tmpfiles
+@@ -0,0 +1,6 @@
++# the state directory of the arpanet-zoo services: run/ (gen, ext, the tmux
++# server, logs, the profile pointer), network.local.json, profiles.local.json
++# and links.local.json.  Owned by the arpanet user the units run as, so it
++# needs no XDG fallback; a human operator uses it too via ARPA_STATE or the
++# group (chmod g+w and a group membership of their own).
++d /var/lib/arpanet-zoo 0750 arpanet arpanet -
+diff --git a/dist/systemd/arpanet-zoo@.service b/dist/systemd/arpanet-zoo@.service
+new file mode 100644
+index 0000000..a3bbb03
+--- /dev/null
++++ b/dist/systemd/arpanet-zoo@.service
+@@ -0,0 +1,35 @@
++# arpanet-zoo under systemd: the nodes of ONE machine (doc/design.md,
++# Machines).  Enable as arpanet-zoo@MACHINE, MACHINE being this machine's
++# name in the description's "machines" table; ARPA_MACHINE says so to arpa,
++# which then administers only the nodes that run here and never reaches out
++# over ssh.  The ordering "IMPs first, then the hosts" holds within this
++# machine; across machines the hosts retry, so the net comes up as the last
++# IMP does — or run the single arpanet-zoo on the control machine, which
++# drives every machine in the right order over ssh.
++#
++#   systemctl enable --now arpanet-zoo@soma
++
++[Unit]
++Description=arpanet-zoo: the simulated ARPANET, the nodes of %i
++Documentation=file:/usr/share/arpanet-zoo/README.md
++Wants=network-online.target
++After=network-online.target
++
++[Service]
++Type=oneshot
++RemainAfterExit=yes
++User=arpanet
++Group=arpanet
++StateDirectory=arpanet-zoo
++RuntimeDirectory=arpanet-zoo
++Environment=ARPA_STATE=/var/lib/arpanet-zoo
++Environment=HOME=/var/lib/arpanet-zoo
++Environment=XDG_RUNTIME_DIR=/run/arpanet-zoo
++Environment=ARPA_MACHINE=%i
++ExecStart=/usr/bin/arpa up @%i
++ExecStop=/usr/bin/arpa down @%i
++TimeoutStartSec=infinity
++TimeoutStopSec=900
++
++[Install]
++WantedBy=multi-user.target
+diff --git a/doc/design.md b/doc/design.md
+index 1efc079..6caeb11 100644
+--- a/doc/design.md
++++ b/doc/design.md
+@@ -268,6 +268,12 @@ stops, watches and opens consoles on every node, wherever it runs.
+   control) and `repo` (default `~/arpanet-zoo`) are where things live
+   there, `portoffset` its own offset (default: the network's).  `python`
+   and `ssh_options` are there for odd machines.
++  `"repo": null` says the machine runs the **packaged** arpa instead of
++  a deployed checkout: the agent is the `arpa` on its PATH (`"arpa": "the
++  command"` to name it), `arpa deploy` copies no tree there (only nodes'
++  files and the links' secrets into its runtime), and the description the
++  control sends goes into the state tree.  The same version on every
++  machine is then a requirement: each machine runs its own arpa.
+ * `"machine"` on an IMP or a host (default: the control machine) says where
+   it runs.  (Until now hosts used `machine` for the emulated hardware; that
+   is `hardware` now.)
+diff --git a/lib/arpalink.py b/lib/arpalink.py
+index 22e6354..be0d7a6 100644
+--- a/lib/arpalink.py
++++ b/lib/arpalink.py
+@@ -89,7 +89,23 @@ def die(msg):
+ # links.local.json: the secrets (never in git: *.local.json is ignored)
+ 
+ def links_path():
+-    return os.environ.get('ARPA_LINKS') or os.path.join(Z.REPO if Z else '.', 'links.local.json')
++    """The links file to use: ARPA_LINKS, else the first that exists of
++    STATE's, REPO's (a checkout's, and a deployed one), the runtime's (where
++    arpa deploy of an installed machine puts it); new ones go to STATE."""
++    if os.environ.get('ARPA_LINKS'):
++        return os.environ['ARPA_LINKS']
++    base = Z.STATE if Z else '.'
++    cands = [os.path.join(base, 'links.local.json')]
++    if Z:
++        cands.append(os.path.join(Z.REPO, 'links.local.json'))
++        try:
++            cands.append(os.path.join(Z.base_runtime(), 'links.local.json'))
++        except Exception:
++            pass
++    for p in cands:
++        if os.path.exists(p):
++            return p
++    return cands[0]
+ 
+ 
+ def load_links():
+diff --git a/lib/arparemote.py b/lib/arparemote.py
+index 434a1bf..ef1d5b4 100644
+--- a/lib/arparemote.py
++++ b/lib/arparemote.py
+@@ -90,6 +90,8 @@ class Remote:
+ 
+     def repo(self):
+         r = self.m.repo
++        if r is None:
++            return None                       # the packaged arpa there, no checkout
+         return r if not r.startswith('~/') else '"$HOME"/' + shlex.quote(r[2:])
+ 
+     # -- the agent
+@@ -119,7 +121,11 @@ class Remote:
+         return base64.b64encode(json.dumps(r).encode()).decode()
+ 
+     def agent_cmd(self, argv):
+-        return '%s %s/arpa _agent %s' % (shlex.quote(self.m.python), self.repo(), self.request(argv))
++        if self.m.repo:
++            return '%s %s/arpa _agent %s' % (shlex.quote(self.m.python), self.repo(), self.request(argv))
++        # no checkout there: the packaged launcher (the same version on every
++        # machine by packaging: keep them on one version)
++        return '%s _agent %s' % (shlex.quote(self.m.arpa), self.request(argv))
+ 
+     def run(self, argv, timeout=60, check_json=False):
+         """`arpa ARGV` there; (rc, stdout, stderr).  Unreachable when ssh
+@@ -375,9 +381,10 @@ def agent(arg):
+     paths = []
+     for i, f in enumerate(r['files']):
+         # each file where the control has it relative to the checkout (so
+-        # that relative paths in it mean the same), else under run/net
++        # that relative paths in it mean the same), else under run/net; an
++        # installed tree is read-only: the state tree plays the checkout
+         if f.get('rel'):
+-            p = os.path.join(Z.REPO, f['rel'])
++            p = os.path.join(Z.STATE if Z.INSTALLED else Z.REPO, f['rel'])
+         else:
+             p = os.path.join(netdir, 'abs', f['path'].lstrip('/'))
+         os.makedirs(os.path.dirname(p), exist_ok=True)
+diff --git a/lib/arpaview.py b/lib/arpaview.py
+index c266952..d307184 100644
+--- a/lib/arpaview.py
++++ b/lib/arpaview.py
+@@ -808,8 +808,7 @@ def bridge_view_cfg(net, imp, ln):
+     import arpazoo as Z
+     import arpalink
+     a, b = ln['a'], ln['b']
+-    watch = list(net.files) + [arpalink.links_path(), Z.profile_pointer()] + \
+-        [os.path.join(Z.REPO, f) for f in Z.PROFILE_FILES] + \
++    watch = list(net.files) + [arpalink.links_path(), Z.profile_pointer()] + Z.profile_lists() + \
+         [sg['file'] for sg in net.segments.values() if not sg.get('learned')]
+     return {'out': os.path.join(view_dir(net), 'out.json'), 'in': os.path.join(view_dir(net), 'in', in_name(a, b)),
+             'line': line_key(a, b), 'peer_imp': b if imp.number == a else a,
+diff --git a/lib/arpaweb.py b/lib/arpaweb.py
+index ef16c97..eedb650 100644
+--- a/lib/arpaweb.py
++++ b/lib/arpaweb.py
+@@ -131,7 +131,7 @@ class NetHolder:
+         # (and links.local.json: the "via" of lines through bridges)
+         import arpalink
+         return list(net.files) + [sg['file'] for sg in net.segments.values()] + \
+-            [Z.profile_pointer()] + [os.path.join(Z.REPO, f) for f in Z.PROFILE_FILES] + [arpalink.links_path()]
++            [Z.profile_pointer()] + Z.profile_lists() + [arpalink.links_path()]
+ 
+     def _stamp(self, files):
+         out = []
+diff --git a/lib/arpazoo.py b/lib/arpazoo.py
+index 5101986..52a44a0 100644
+--- a/lib/arpazoo.py
++++ b/lib/arpazoo.py
+@@ -25,7 +25,51 @@ import sys
+ import threading
+ import time
+ 
+-REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
++# REPO is the tree the code and the descriptions live in: the checkout when
++# run from one (as designed, e.g. /opt/arpanet-zoo), or the installed data
++# tree (e.g. /usr/share/arpanet-zoo, see the Makefile).  STATE is where what
++# changes lives: run/, network.local.json, profiles.local.json, the secrets
++# of links.local.json.  In a checkout STATE is REPO (unchanged behaviour);
++# an installed tree is read-only, so STATE goes to /var/lib/arpanet-zoo
++# (or $ARPA_STATE, or $XDG_STATE_HOME/arpanet-zoo when that is not writable,
++# e.g. for an unprivileged user).  ARPA_STATE keeps every child arpa, cage
++# and tmux window on the same state tree.
++
++REPO = os.path.realpath(os.environ.get('ARPA_HOME')
++                        or os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++
++
++INSTALL_MARKER = '.arpanet-zoo-install'      # written by make install (the Makefile)
++INSTALLED = os.path.exists(os.path.join(REPO, INSTALL_MARKER))
++# the top of the installed tree (keep in step with the Makefile's DATA):
++# what "arpa deploy" copies when run from an installed tree instead of git
++INSTALLED_TOP = ('arpa', 'README.md', 'network.json', 'images.json', 'profiles.json',
++                 'lib', 'cages', 'tools', 'tests', 'web', 'examples', 'doc', 'patches')
++
++
++def _state_dir():
++    e = os.environ.get('ARPA_STATE')
++    if e:
++        return os.path.realpath(os.path.join(REPO, os.path.expanduser(e)))
++    if not INSTALLED:
++        return REPO                       # a checkout: the design case
++    try:
++        statedir = open(os.path.join(REPO, INSTALL_MARKER)).read().strip()
++    except OSError:
++        statedir = ''
++    statedir = statedir or '/var/lib/arpanet-zoo'
++    try:
++        os.makedirs(statedir, exist_ok=True)
++        if os.access(statedir, os.W_OK):
++            return os.path.realpath(statedir)
++    except OSError:
++        pass
++    xdg = os.environ.get('XDG_STATE_HOME') or os.path.expanduser('~/.local/state')
++    return os.path.join(xdg, 'arpanet-zoo')
++
++
++STATE = _state_dir()
++os.environ['ARPA_STATE'] = STATE          # children, cages and tmux windows agree
+ ARPA = os.path.join(REPO, 'arpa')
+ # the console stamper and the log followers (one per node, as long as it runs):
+ # only this module, not all of arpa (on a Raspberry Pi 14 MB a node -> 8 MB)
+@@ -163,8 +207,12 @@ PROFILE_FILES = ('profiles.json', 'profiles.local.json')
+ 
+ 
+ def local_file():
+-    p = os.path.join(REPO, 'network.local.json')
+-    return p if os.path.exists(p) else None
++    """network.local.json: STATE first, then REPO (an installed tree's own)."""
++    for d in dict.fromkeys((STATE, REPO)):
++        p = os.path.join(d, 'network.local.json')
++        if os.path.exists(p):
++            return p
++    return None
+ 
+ 
+ def base_runtime():
+@@ -172,7 +220,7 @@ def base_runtime():
+     else the "runtime" of network.json and network.local.json (a profile's
+     overlays do not move it)."""
+     if os.environ.get('ARPA_RUN'):
+-        return os.path.realpath(os.path.join(REPO, os.path.expanduser(os.environ['ARPA_RUN'])))
++        return os.path.realpath(os.path.join(STATE, os.path.expanduser(os.environ['ARPA_RUN'])))
+     run = 'run'
+     for f in (os.path.join(REPO, 'network.json'), local_file()):
+         if f:
+@@ -180,7 +228,18 @@ def base_runtime():
+                 run = json.load(open(f)).get('runtime', run)
+             except (OSError, ValueError):
+                 pass
+-    return os.path.realpath(os.path.join(REPO, os.path.expanduser(run)))
++    return os.path.realpath(os.path.join(STATE, os.path.expanduser(run)))
++
++
++def profile_lists():
++    """The profile lists that exist: REPO's, then STATE's (later wins)."""
++    out = []
++    for d in dict.fromkeys((REPO, STATE)):
++        for fn in PROFILE_FILES:
++            p = os.path.join(d, fn)
++            if p not in out and os.path.exists(p):
++                out.append(p)
++    return out
+ 
+ 
+ def load_profiles(aliases=False):
+@@ -190,8 +249,10 @@ def load_profiles(aliases=False):
+     were merged into another (arpa use takes them, arpa profiles lists them
+     apart)."""
+     out, default, al = {}, None, {}
+-    for fn in PROFILE_FILES:
+-        p = os.path.join(REPO, fn)
++    paths = [os.path.join(REPO, fn) for fn in PROFILE_FILES]
++    if STATE != REPO:                    # an installed tree: STATE's lists win
++        paths += [q for q in profile_lists() if q not in paths]
++    for p in paths:
+         try:
+             d = json.load(open(p))
+         except FileNotFoundError:
+@@ -450,7 +511,10 @@ class Machine:
+         self.ssh = cfg.get('ssh') or name                 # the ssh destination
+         self.address = cfg.get('address')                 # how other machines reach it (IPv4)
+         self.runtime = cfg.get('runtime')                 # None: the same path as on the control
+-        self.repo = cfg.get('repo') or '~/arpanet-zoo'    # the deployed checkout there
++        # the deployed checkout there; "repo": null: the packaged arpa
++        # ("arpa": the command, default arpa on the PATH) and no checkout
++        self.repo = cfg.get('repo', '~/arpanet-zoo')
++        self.arpa = cfg.get('arpa') or 'arpa'
+         self.python = cfg.get('python') or 'python3'
+         self._offset = cfg.get('portoffset')
+         self.net = net
+@@ -611,7 +675,7 @@ class Net:
+         self.offset = self.here.offset
+         run = os.environ.get('ARPA_RUN') or (self.here.runtime if not self.here.control and self.here.runtime
+                                               else d.get('runtime', 'run'))
+-        self.run = os.path.realpath(os.path.join(REPO, os.path.expanduser(run)))
++        self.run = os.path.realpath(os.path.join(STATE, os.path.expanduser(run)))
+         self.ext = os.path.join(self.run, 'ext')
+         self.gen = os.path.join(self.run, 'gen')
+         self.sources = d.get('sources', {})
+@@ -1636,6 +1700,7 @@ def node_env(net, n):
+     e = {'ARPA_NETWORK_NAME': net.name, 'ARPA_RUN': net.run, 'ARPA_EXT': net.ext,
+          'ARPA_GEN': net.gen, 'ARPA_NODE': n.id, 'ARPA_NAME': n.name, 'ARPA_NODEDIR': n.dir,
+          'ARPA_PORTOFFSET': n.mach.offset if n.mach else net.offset, 'ARPA_REPO': REPO,
++         'ARPA_STATE': STATE,
+          'ARPA_NETWORK': ':'.join(net.files), 'ARPA_MACHINE': n.machine or ''}
+     if n.kind == 'imp':
+         e.update({'ARPA_IMP': n.number, 'ARPA_CONSOLEPORT': n.port('imp-console')})
+-- 
+2.56.1
+

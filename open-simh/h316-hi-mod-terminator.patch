@@ -1,0 +1,19 @@
+H316: terminate the HI device modifier table.
+
+HI_MOD() built hi1_mod..hi4_mod without the { 0 } sentinel, so set_cmd's
+modifier walk (which stops at mask == 0) ran off the end of the table
+into the neighbouring ones and beyond, and SET HI1 DISABLED crashed the
+simulator reading a garbage mstring on aarch64 (x86_64 hit a zero word
+by luck).  The IMP configs arpanet-zoo generates for every IMP carry
+that command.
+---
+--- a/H316/h316_hi.c	2026-12-17 21:11:19.819728992 -0600
++++ b/H316/h316_hi.c	2026-12-17 21:11:32.320697264 -0600
+@@ -166,6 +166,7 @@
+ #define HI_MOD(N) {                                                     \
+   { MTAB_XTD|MTAB_VDV, 0, NULL, "CONVERT", &hi_set_convert, &hi_show_convert, NULL },   \
+   { MTAB_XTD|MTAB_VDV, 1, NULL, "NOCONVERT", &hi_set_convert, &hi_show_convert, NULL }, \
++  { 0 }, \
+ }
+ MTAB hi1_mod[] = HI_MOD(1), hi2_mod[] = HI_MOD(2);
+ MTAB hi3_mod[] = HI_MOD(3), hi4_mod[] = HI_MOD(4);

@@ -1,0 +1,169 @@
+From 2005144af10bb52e4232bf82173b5b5ba03f9585 Mon Sep 17 00:00:00 2001
+From: Dennis Gilmore <dennis@ausil.us>
+Date: Thu, 17 Dec 2026 22:19:47 -0600
+Subject: [PATCH 5/5] tenex-zoo: seed the working checkout from the packaged
+ tree
+
+The tenex-zoo package carries the checkout with the submodule contents
+that running needs (build-tenex, imsss, tools), aap's tool patches
+applied and tendmp/mini-dumper/cat36/dump built.  build() copies it to
+run/ext/tenex-zoo (dropping the .git metadata, the monitor sources and
+everything else arpa deploy excludes -- media included, the assembled
+tapes go to the copy) and skips setup.sh: no git, no compiler, no
+submodule fetch to install bbn-tenex and the rest.  ARPA_TENEXZOO names
+another tree; without the package, setup.sh as before.
+---
+ cages/tenex/cage.py | 80 +++++++++++++++++++++++++++++++--------------
+ lib/arpazoo.py      | 13 ++++++++
+ 2 files changed, 68 insertions(+), 25 deletions(-)
+
+diff --git a/cages/tenex/cage.py b/cages/tenex/cage.py
+index bf9f1c2..016348b 100644
+--- a/cages/tenex/cage.py
++++ b/cages/tenex/cage.py
+@@ -11,7 +11,7 @@ import re
+ import subprocess
+ import time
+ 
+-from arpazoo import CageBase, sha, keep_table, mark_image, prog
++from arpazoo import CageBase, sha, keep_table, mark_image, prog, tenexzoo_pkg
+ 
+ 
+ class Cage(CageBase):
+@@ -36,34 +36,60 @@ class Cage(CageBase):
+                   'HOSTS': e['ARPA_HOSTS_TENEX']})
+         return e
+ 
+-    def build(self, verbose=False):
++    def ensure_tree(self):
++        """The working checkout, seeded from the packaged tree (the
++        tenex-zoo RPM) when needed: tools built, submodule contents
++        vendored, no .git and none of what arpa deploy excludes (monitor
++        sources, the simulators, media -- assembled tapes go to the copy).
++        True when a usable tree is there."""
+         z = self.zoo()
+-        e = dict(os.environ, PDP10KA=prog(os.path.join(self.net.ext, 'ka10-simh', 'BIN', 'pdp10-ka')),
+-                 PDP10KI=prog(os.path.join(self.net.ext, 'ka10-simh', 'BIN', 'pdp10-ki')),
+-                 H316=prog(os.path.join(self.net.ext, 'open-simh', 'BIN', 'h316')),
+-                 GIT_CONFIG_COUNT='1', GIT_CONFIG_KEY_0='protocol.file.allow', GIT_CONFIG_VALUE_0='always')
+-        # local mirrors of tenex-zoo's submodules (settings.tenex.submodule-mirrors)
+-        mirrors = self.net.setting('tenex', 'submodule-mirrors') or {}
+-        # copies of submodules that arpa deploy put here (no .git): the
+-        # checkout takes their place
++        if os.path.exists(os.path.join(z, 'ext', 'tools', 'tendmp')):
++            return True
++        pkg = tenexzoo_pkg()
++        if not pkg:
++            return False
+         import shutil
+-        for sub in ('tenex', 'imsss', 'build-tenex', 'tools'):
+-            p = os.path.join(z, 'ext', sub)
+-            if os.path.isdir(p) and not os.path.exists(os.path.join(p, '.git')):
+-                shutil.rmtree(p)
+-        for sub, url in mirrors.items():
+-            subprocess.run(['git', 'submodule', 'init', 'ext/' + sub], cwd=z, capture_output=True)
+-            subprocess.run(['git', 'config', 'submodule.ext/%s.url' % sub, url], cwd=z)
+-        r = subprocess.run(['./setup.sh'], cwd=z, env=e, capture_output=not verbose, text=True)
+-        if r.returncode:
+-            print((r.stdout or '') + (r.stderr or ''))
++        os.makedirs(os.path.dirname(z), exist_ok=True)
++        shutil.rmtree(z, ignore_errors=True)
++
++        def ign(d, names):
++            rel = os.path.relpath(d, pkg)
++            return {n for n in names if n == '.git' or n == 'media'
++                    or (rel == 'ext' and n in ('tenex', 'ka10-simh', 'open-simh'))}
++        shutil.copytree(pkg, z, symlinks=True, ignore=ign)
++        return True
++
++    def build(self, verbose=False):
++        z = self.zoo()
++        # the packaged tree does setup.sh's whole job (see ensure_tree);
++        # without it, setup.sh fetches and builds as ever
++        seeded = tenexzoo_pkg() is not None and self.ensure_tree()
++        if not seeded:
++            e = dict(os.environ, PDP10KA=prog(os.path.join(self.net.ext, 'ka10-simh', 'BIN', 'pdp10-ka')),
++                     PDP10KI=prog(os.path.join(self.net.ext, 'ka10-simh', 'BIN', 'pdp10-ki')),
++                     H316=prog(os.path.join(self.net.ext, 'open-simh', 'BIN', 'h316')),
++                     GIT_CONFIG_COUNT='1', GIT_CONFIG_KEY_0='protocol.file.allow', GIT_CONFIG_VALUE_0='always')
++            # local mirrors of tenex-zoo's submodules (settings.tenex.submodule-mirrors)
++            mirrors = self.net.setting('tenex', 'submodule-mirrors') or {}
++            # copies of submodules that arpa deploy put here (no .git): the
++            # checkout takes their place
++            import shutil
++            for sub in ('tenex', 'imsss', 'build-tenex', 'tools'):
++                p = os.path.join(z, 'ext', sub)
++                if os.path.isdir(p) and not os.path.exists(os.path.join(p, '.git')):
++                    shutil.rmtree(p)
++            for sub, url in mirrors.items():
++                subprocess.run(['git', 'submodule', 'init', 'ext/' + sub], cwd=z, capture_output=True)
++                subprocess.run(['git', 'config', 'submodule.ext/%s.url' % sub, url], cwd=z)
++            r = subprocess.run(['./setup.sh'], cwd=z, env=e, capture_output=not verbose, text=True)
++            if r.returncode:
++                print((r.stdout or '') + (r.stderr or ''))
+         # images.sh (pack/unpack of installed packs, for tenex-zoo by itself) is not in tenex-zoo yet;
+         # arpa images packs and fetches per node (image_pack, image_install below)
+         src = os.path.join(self.path, 'images.sh')
+         if not os.path.exists(os.path.join(z, 'images.sh')) and os.path.exists(src):
+             subprocess.run(['cp', src, os.path.join(z, 'images.sh')])
+-        return r.returncode == 0
+-
++        return seeded or r.returncode == 0
+     # arpa deploy: the simulators, and tenex-zoo without the sources of the
+     # monitors (ext/tenex: only for rebuilding them) and without the disks
+     # (state_files: those of the node that goes there)
+@@ -104,6 +130,9 @@ class Cage(CageBase):
+         if node.get('system') == 'sumex':
+             print('%s: sumex is not networked here; install it in tenex-zoo (sumex/run.sh install)' % node)
+             return False
++        if not self.ensure_tree():
++            print('%s: the tenex-zoo checkout is not there: install the tenex-zoo package, or arpa build first' % node)
++            return False
+         ok, msg = start_node(self.net, node, mode='install')
+         print('%s: %s' % (node, msg))
+         if not ok:
+@@ -335,13 +364,14 @@ class Cage(CageBase):
+             raise ImageError('no %s (the host table on the packs): install it again' % t)
+         members.append(('node/installed-hosts.txt', t))
+         r = subprocess.run(['git', 'rev-parse', '--short=12', 'HEAD'], cwd=self.zoo(), capture_output=True, text=True)
+-        return members, {'built_from': {'tenex-zoo': r.stdout.strip() + ' + patches/tenex-zoo.diff',
++        rev = r.stdout.strip() or 'packaged'   # the seeded packaged tree has no .git
++        return members, {'built_from': {'tenex-zoo': rev + ' + patches/tenex-zoo.diff',
+                                         'monitor': 'seed/%s' % node.get('system'),
+                                         'host_table_sha256': sha(t)}}
+ 
+     def image_needs(self, node):
+-        if not os.path.isdir(os.path.join(self.zoo(), '.git')) or not os.path.isdir(self.seed(node)):
+-            return 'the tenex-zoo checkout is not there: arpa build first'
++        if not self.ensure_tree() or not os.path.isdir(self.seed(node)):
++            return 'the tenex-zoo checkout is not there: install the tenex-zoo package, or arpa build first'
+         return None
+ 
+     def image_install(self, node, stage, entry):
+diff --git a/lib/arpazoo.py b/lib/arpazoo.py
+index c647b10..0d2db3a 100644
+--- a/lib/arpazoo.py
++++ b/lib/arpazoo.py
+@@ -177,6 +177,19 @@ def linuxncp(ext_tree):
+     return d if os.access(os.path.join(d, 'src', 'ncpd'), os.X_OK) else ext_tree
+ 
+ 
++def tenexzoo_pkg():
++    """The packaged tenex-zoo tree (the tenex-zoo RPM), or None: the
++    checkout with the DECtape tools built and the submodule contents
++    vendored, which is what running needs (no .git, no simulators, no
++    monitor sources).  build() seeds the working checkout from it."""
++    d = os.environ.get('ARPA_TENEXZOO') or '/usr/share/tenex-zoo'
++    if (os.path.exists(os.path.join(d, 'setup.sh'))
++            and os.access(os.path.join(d, 'ext', 'tools', 'tendmp'), os.X_OK)
++            and os.path.isdir(os.path.join(d, 'ext', 'imsss'))):
++        return d
++    return None
++
++
+ def basic_needs():
+     """What every use of arpa needs and this machine lacks: [message], or []."""
+     out = []
+-- 
+2.56.1
+

@@ -1,0 +1,367 @@
+From 6140a616ffdaa144c44ef798bb7ebd1bc5add3f5 Mon Sep 17 00:00:00 2001
+From: Dennis Gilmore <dennis@ausil.us>
+Date: Thu, 17 Dec 2026 20:36:55 -0600
+Subject: [PATCH 2/3] cages: prefer the packaged prebuilt simulators
+
+The distro (pdp-clients COPR) now ships the simulators built with
+network.json's pins and patches: ka10-simh (pdp10-ka/ki/kl), open-simh
+(h316, pdp11 with the ISI II device), dps8m (dps8), macro11 and
+linux-ncp.  Their programs land in /usr/libexec/arpanet-zoo/ (ours by
+name: a distro pdp10-ka lacks the IMP interfaces and must not be picked
+up from PATH) and the linux-ncp tree in /usr/libexec/linux-ncp, and the
+cages prefer them over what arpa build makes in ext/ -- an installed
+setup then needs no compiler and no simulator sources at run time.
+ARPA_LIBEXEC and ARPA_LINUXNCP name other locations.  The IMP program
+comes from the packaged REPO/imp when installed, tenex-zoo's net/
+otherwise; the system-builder sources (tenex-zoo, elf-operating-system,
+the disassembler) stay arpa build's, as do the ELF and MULTICS disk
+builds: prebuilts are for running, not for building systems.
+---
+ cages/elf/cage.py     |  8 +++++---
+ cages/imp/cage.py     | 20 +++++++++++++++-----
+ cages/its/cage.py     |  4 ++--
+ cages/linux/cage.py   |  4 ++--
+ cages/multics/cage.py | 26 +++++++++++++++-----------
+ cages/tenex/cage.py   | 14 +++++++-------
+ cages/tops-20/cage.py |  8 ++++----
+ cages/waits/cage.py   |  4 ++--
+ lib/arpazoo.py        | 35 +++++++++++++++++++++++++++++++++++
+ 9 files changed, 87 insertions(+), 36 deletions(-)
+
+diff --git a/cages/elf/cage.py b/cages/elf/cage.py
+index 9fa6d59..8ce8fa3 100644
+--- a/cages/elf/cage.py
++++ b/cages/elf/cage.py
+@@ -14,7 +14,7 @@ import re
+ import shutil
+ import subprocess
+ 
+-from arpazoo import CageBase, sha, imp_view, keep_table
++from arpazoo import CageBase, sha, imp_view, keep_table, prog
+ 
+ class Cage(CageBase):
+     sources = ('open-simh', 'macro11', 'elf-operating-system')
+@@ -59,12 +59,14 @@ class Cage(CageBase):
+         return ''
+ 
+     def pdp11(self):
+-        return os.path.join(self.net.ext, 'open-simh', 'BIN', 'pdp11')
++        return prog(os.path.join(self.net.ext, 'open-simh', 'BIN', 'pdp11'))
+ 
+     def macro11(self):
+-        return os.path.join(self.net.ext, 'macro11', 'macro11')
++        return prog(os.path.join(self.net.ext, 'macro11', 'macro11'))
+ 
+     def build(self, verbose=False):
++        if self.macro11() != os.path.join(self.net.ext, 'macro11', 'macro11'):
++            return True                      # the packaged macro11: nothing to make
+         d = os.path.join(self.net.ext, 'macro11')
+         if not os.access(self.macro11(), os.X_OK):
+             r = subprocess.run(['make', 'macro11'], cwd=d, capture_output=True, text=True)
+diff --git a/cages/imp/cage.py b/cages/imp/cage.py
+index 5dda6a0..0d68e23 100644
+--- a/cages/imp/cage.py
++++ b/cages/imp/cage.py
+@@ -10,7 +10,7 @@ import re
+ import socket
+ import time
+ 
+-from arpazoo import CageBase
++from arpazoo import CageBase, REPO, prog
+ 
+ # IMP 3050's route use table RUT (location 165, one word per IMP 0-63;
+ # listing c-listing-ps.txt): RUTDED (100000) set when that IMP is down or
+@@ -34,9 +34,16 @@ class Cage(CageBase):
+ 
+     @property
+     def sources(self):
+-        # the IMP program comes from tenex-zoo's net/, unless settings.imp.code
+-        # names a directory with impcode.simh and impconfig.simh (Oscar's mini/)
+-        return ('open-simh',) if self.net.setting('imp', 'code') else ('open-simh', 'tenex-zoo')
++        # the IMP program comes from the packaged %{_datadir}/imp (RPM), or
++        # tenex-zoo's net/, unless settings.imp.code names a directory with
++        # impcode.simh and impconfig.simh (Oscar's mini/)
++        if self.net.setting('imp', 'code') or self._packaged_code_dir():
++            return ('open-simh',)
++        return ('open-simh', 'tenex-zoo')
++
++    def _packaged_code_dir(self):
++        d = os.path.join(REPO, 'imp')
++        return d if os.path.exists(os.path.join(d, 'impcode.simh')) else None
+ 
+     def code_dir(self):
+         c = self.net.setting('imp', 'code')
+@@ -46,10 +53,13 @@ class Cage(CageBase):
+             if not os.path.isabs(c) and d.get('_file'):
+                 c = os.path.join(os.path.dirname(d['_file']), c)
+             return os.path.realpath(c)
++        packaged = self._packaged_code_dir()
++        if packaged:
++            return os.path.realpath(packaged)
+         return os.path.join(self.net.ext, 'tenex-zoo', 'net')
+ 
+     def h316(self):
+-        return os.path.join(self.net.ext, 'open-simh', 'BIN', 'h316')
++        return prog(os.path.join(self.net.ext, 'open-simh', 'BIN', 'h316'))
+ 
+     def deploy_files(self):
+         return [self.h316(), self.code_dir()]
+diff --git a/cages/its/cage.py b/cages/its/cage.py
+index 52d7229..51c4adb 100644
+--- a/cages/its/cage.py
++++ b/cages/its/cage.py
+@@ -57,7 +57,7 @@ import shutil
+ import subprocess
+ import time
+ 
+-from arpazoo import CageBase, PtyConsole, imp_view
++from arpazoo import CageBase, PtyConsole, imp_view, prog
+ 
+ 
+ class Cage(CageBase):
+@@ -102,7 +102,7 @@ class Cage(CageBase):
+         return os.path.join(src, cand[0])
+ 
+     def sim(self):
+-        return os.path.join(self.net.ext, 'ka10-simh', 'BIN', 'pdp10-ka')
++        return prog(os.path.join(self.net.ext, 'ka10-simh', 'BIN', 'pdp10-ka'))
+ 
+     def media(self, node):
+         return os.path.join(node.home, 'media')
+diff --git a/cages/linux/cage.py b/cages/linux/cage.py
+index b23d346..73b0442 100644
+--- a/cages/linux/cage.py
++++ b/cages/linux/cage.py
+@@ -8,7 +8,7 @@ import os
+ import re
+ import subprocess
+ 
+-from arpazoo import CageBase, readtext, fsize
++from arpazoo import CageBase, readtext, fsize, linuxncp
+ 
+ 
+ class Cage(CageBase):
+@@ -18,7 +18,7 @@ class Cage(CageBase):
+     simulator = False           # the window runs ncpd: no sim> prompt (control-\ would be SIGQUIT)
+ 
+     def tree(self):
+-        return os.path.join(self.net.ext, 'linux-ncp')
++        return linuxncp(os.path.join(self.net.ext, 'linux-ncp'))
+ 
+     def build(self, verbose=False):
+         ok = True
+diff --git a/cages/multics/cage.py b/cages/multics/cage.py
+index cd3422c..63930f4 100644
+--- a/cages/multics/cage.py
++++ b/cages/multics/cage.py
+@@ -35,7 +35,7 @@ import string
+ import subprocess
+ import time
+ 
+-from arpazoo import CageBase, PtyConsole, Proc, fetch_source, fsize, readtext, mark_image
++from arpazoo import CageBase, PtyConsole, Proc, fetch_source, fsize, readtext, mark_image, linuxncp, prog
+ 
+ QUICKSTART_URL = 'https://s3.amazonaws.com/eswenson-multics/public/releases/MR12.8/QuickStart_MR12.8.zip'
+ QUICKSTART_SHA256 = '0c67af417950ca529249ce16568e8cc97cd8b4d7fde34081bd25af03cf64fac2'
+@@ -91,10 +91,11 @@ class Cage(CageBase):
+ 
+     # -- paths
+     def dps8(self):
+-        return os.path.join(self.net.ext, 'dps8m', 'src', 'dps8', 'dps8')
++        return prog(os.path.join(self.net.ext, 'dps8m', 'src', 'dps8', 'dps8'))
+ 
+     def ncpd(self):
+-        return os.path.join(self.net.ext, 'linux-ncp', 'src', 'ncpd')
++        return os.path.join(linuxncp(os.path.join(self.net.ext, 'linux-ncp')),
++                            'src', 'ncpd')
+ 
+     def media(self, node):
+         return os.path.join(node.dir, 'media')
+@@ -121,16 +122,19 @@ class Cage(CageBase):
+         if missing:
+             print('multics: DPS8M cannot be built here: %s' % '; '.join(missing))
+             return False
++        if os.access(self.dps8(), os.X_OK) and os.access(self.ncpd(), os.X_OK):
++            return True               # prebuilt (the dps8m and linux-ncp packages) or built earlier
+         for name in self.sources:       # (arpa build mit-multics: the node, not its sources)
+             fetch_source(self.net, name)
+         src = os.path.join(self.net.ext, 'dps8m')
+         ok = True
+         ncp = os.path.join(self.net.ext, 'linux-ncp')
+-        for d in ('src', 'apps'):
+-            r = subprocess.run(['make', '-C', d], cwd=ncp, capture_output=True, text=True)
+-            if r.returncode:
+-                print('multics: linux-ncp %s: %s' % (d, (r.stderr or r.stdout).strip()[-400:]))
+-                ok = False
++        if ncp == linuxncp(ncp):        # not the packaged tree (read-only): make it here
++            for d in ('src', 'apps'):
++                r = subprocess.run(['make', '-C', d], cwd=ncp, capture_output=True, text=True)
++                if r.returncode:
++                    print('multics: linux-ncp %s: %s' % (d, (r.stderr or r.stdout).strip()[-400:]))
++                    ok = False
+         if not os.access(self.dps8(), os.X_OK):
+             log = os.path.join(self.net.ext, 'dps8m-build.log')
+             print('multics: building DPS8M (about half a minute; log %s)' % log)
+@@ -152,9 +156,9 @@ class Cage(CageBase):
+         if os.access(self.dps8(), os.X_OK):
+             return []
+         out = []
+-        for prog, pkg in (('make', 'make'), ('cc', 'a C compiler (gcc or clang)')):
+-            if not shutil.which(prog):
+-                out.append('no %s (%s)' % (prog, pkg))
++        for tool, pkg in (('make', 'make'), ('cc', 'a C compiler (gcc or clang)')):
++            if not shutil.which(tool):
++                out.append('no %s (%s)' % (tool, pkg))
+         if shutil.which('cc'):
+             r = subprocess.run(['cc', '-x', 'c', '-E', '-'], input='#include <uv.h>\n',
+                                capture_output=True, text=True)
+diff --git a/cages/tenex/cage.py b/cages/tenex/cage.py
+index 0555fb6..bf9f1c2 100644
+--- a/cages/tenex/cage.py
++++ b/cages/tenex/cage.py
+@@ -11,7 +11,7 @@ import re
+ import subprocess
+ import time
+ 
+-from arpazoo import CageBase, sha, keep_table, mark_image
++from arpazoo import CageBase, sha, keep_table, mark_image, prog
+ 
+ 
+ class Cage(CageBase):
+@@ -23,8 +23,8 @@ class Cage(CageBase):
+         return os.path.join(self.net.ext, 'tenex-zoo')
+ 
+     def sim(self, node):
+-        return os.path.join(self.net.ext, 'ka10-simh', 'BIN',
+-                            'pdp10-ki' if node.get('system') == 'sumex' else 'pdp10-ka')
++        return prog(os.path.join(self.net.ext, 'ka10-simh', 'BIN',
++                                 'pdp10-ki' if node.get('system') == 'sumex' else 'pdp10-ka'))
+ 
+     def workdir(self, node):
+         return os.path.join(self.zoo(), node.get('system'))
+@@ -38,9 +38,9 @@ class Cage(CageBase):
+ 
+     def build(self, verbose=False):
+         z = self.zoo()
+-        e = dict(os.environ, PDP10KA=os.path.join(self.net.ext, 'ka10-simh', 'BIN', 'pdp10-ka'),
+-                 PDP10KI=os.path.join(self.net.ext, 'ka10-simh', 'BIN', 'pdp10-ki'),
+-                 H316=os.path.join(self.net.ext, 'open-simh', 'BIN', 'h316'),
++        e = dict(os.environ, PDP10KA=prog(os.path.join(self.net.ext, 'ka10-simh', 'BIN', 'pdp10-ka')),
++                 PDP10KI=prog(os.path.join(self.net.ext, 'ka10-simh', 'BIN', 'pdp10-ki')),
++                 H316=prog(os.path.join(self.net.ext, 'open-simh', 'BIN', 'h316')),
+                  GIT_CONFIG_COUNT='1', GIT_CONFIG_KEY_0='protocol.file.allow', GIT_CONFIG_VALUE_0='always')
+         # local mirrors of tenex-zoo's submodules (settings.tenex.submodule-mirrors)
+         mirrors = self.net.setting('tenex', 'submodule-mirrors') or {}
+@@ -76,7 +76,7 @@ class Cage(CageBase):
+ 
+     def deploy_files(self):
+         b = os.path.join(self.net.ext, 'ka10-simh', 'BIN')
+-        return [os.path.join(b, 'pdp10-ka'), os.path.join(b, 'pdp10-ki'), self.zoo()]
++        return [prog(os.path.join(b, 'pdp10-ka')), prog(os.path.join(b, 'pdp10-ki')), self.zoo()]
+ 
+     def state_files(self, node):
+         return [self.media(node), os.path.join(node.home, 'installed-hosts')]
+diff --git a/cages/tops-20/cage.py b/cages/tops-20/cage.py
+index dac6025..7f9c9d6 100644
+--- a/cages/tops-20/cage.py
++++ b/cages/tops-20/cage.py
+@@ -13,7 +13,7 @@ import socket
+ import subprocess
+ import time
+ 
+-from arpazoo import CageBase, sha, die, keep_table, mark_image
++from arpazoo import CageBase, sha, die, keep_table, mark_image, prog
+ 
+ 
+ class Cage(CageBase):
+@@ -45,7 +45,7 @@ class Cage(CageBase):
+ 
+     def env(self, node):
+         e = super().env(node)
+-        e.update({'SIM': os.path.join(self.net.ext, 'ka10-simh', 'BIN', 'pdp10-kl'),
++        e.update({'SIM': prog(os.path.join(self.net.ext, 'ka10-simh', 'BIN', 'pdp10-kl')),
+                   'TAPES': os.path.join(node.dir, 'tapes'), 'TTYPORT': node.port('tty'),
+                   'ANLINK': e['ARPA_IMPLINK'], 'HSTNAM': e['ARPA_HOSTS_TOPS20'],
+                   'HOSTNUM': node.octal})
+@@ -241,8 +241,8 @@ class Cage(CageBase):
+                                        'note': 'the defaults of the install (cages/tops-20/files/README.md)'}}
+ 
+     def image_needs(self, node):
+-        if not os.access(os.path.join(self.net.ext, 'ka10-simh', 'BIN', 'pdp10-kl'), os.X_OK):
+-            return 'pdp10-kl is not built: arpa build first'
++        if not os.access(prog(os.path.join(self.net.ext, 'ka10-simh', 'BIN', 'pdp10-kl')), os.X_OK):
++            return 'pdp10-kl is not built: arpa build first, or install the ka10-simh package'
+         return None
+ 
+     def image_install(self, node, stage, entry):
+diff --git a/cages/waits/cage.py b/cages/waits/cage.py
+index bf077ff..15f0e77 100644
+--- a/cages/waits/cage.py
++++ b/cages/waits/cage.py
+@@ -43,7 +43,7 @@ import shutil
+ import subprocess
+ import time
+ 
+-from arpazoo import CageBase, PtyConsole, Proc, imp_view
++from arpazoo import CageBase, PtyConsole, Proc, imp_view, prog
+ 
+ HERE = os.path.dirname(os.path.abspath(__file__))
+ 
+@@ -155,7 +155,7 @@ class Cage(CageBase):
+         return self._setting_path('saildart') or os.path.join(HERE, 'saildart')
+ 
+     def sim(self):
+-        return os.path.join(self.net.ext, 'ka10-simh', 'BIN', 'pdp10-ka')
++        return prog(os.path.join(self.net.ext, 'ka10-simh', 'BIN', 'pdp10-ka'))
+ 
+     def tool(self, name):
+         return os.path.join(self.net.ext, 'pdp10-its-disassembler', name)
+diff --git a/lib/arpazoo.py b/lib/arpazoo.py
+index 52a44a0..e9f45b4 100644
+--- a/lib/arpazoo.py
++++ b/lib/arpazoo.py
+@@ -142,6 +142,41 @@ def missing_programs(progs):
+     return [p for p in progs if not shutil.which(p)]
+ 
+ 
++# Prebuilt simulators from the distribution (the pdp-clients COPR): the
++# programs the packages install under /usr/libexec/arpanet-zoo/ take
++# precedence over what `arpa build` makes in ext/ -- an installed setup then
++# needs no compiler and no fetching of the simulator sources.  The packages
++# (same pins and patches as network.json's sources): ka10-simh
++# (pdp10-ka/ki/kl), open-simh (h316, and pdp11 with the ISI II device),
++# dps8m (dps8), macro11, and linux-ncp as a whole tree under
++# /usr/libexec/linux-ncp (its src/ and apps/ layout, as run.sh wants).  The
++# names live in our own libexec directory, never on the general PATH: a
++# distro pdp10-ka (the PiDP-10's, say) lacks the IMP interfaces these need
++# and must not be picked up.
++SYSTEM_PROGRAMS = {}          # ext name -> extra PATH names, if ever wanted
++
++
++def prog(built):
++    """The program BUILT names: the packaged one when installed, else the
++    one arpa build made in ext."""
++    d = os.environ.get('ARPA_LIBEXEC') or '/usr/libexec/arpanet-zoo'
++    p = os.path.join(d, os.path.basename(built))
++    if os.access(p, os.X_OK):
++        return p
++    for n in SYSTEM_PROGRAMS.get(os.path.basename(built), ()):
++        q = shutil.which(n)
++        if q:
++            return q
++    return built
++
++
++def linuxncp(ext_tree):
++    """The linux-ncp tree: the packaged one (src/ncpd there) when installed,
++    else EXT_TREE, the one arpa build fetched and built."""
++    d = os.environ.get('ARPA_LINUXNCP') or '/usr/libexec/linux-ncp'
++    return d if os.access(os.path.join(d, 'src', 'ncpd'), os.X_OK) else ext_tree
++
++
+ def basic_needs():
+     """What every use of arpa needs and this machine lacks: [message], or []."""
+     out = []
+-- 
+2.56.1
+

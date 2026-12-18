@@ -1,0 +1,57 @@
+From fc174b6499f3d2f965ef10276684c544651a5ece Mon Sep 17 00:00:00 2001
+From: Dennis Gilmore <dennis@ausil.us>
+Date: Thu, 17 Dec 2026 21:15:44 -0600
+Subject: [PATCH 3/3] patches: h316-hi-mod-terminator, for the open-simh source
+
+HI_MOD() built hi1_mod..hi4_mod without the { 0 } sentinel: set_cmd's
+modifier walk runs until mask == 0, so SET HI1 DISABLED (which the IMP
+configs carry for every IMP) walked off the table into garbage and
+crashed the simulator on aarch64 -- x86_64 hits a zero word by luck.
+Reported upstream (open-simh); in our apply set meanwhile, so arpa
+build works on the Pi and friends.
+---
+ network.json                         |  1 +
+ patches/h316-hi-mod-terminator.patch | 19 +++++++++++++++++++
+ 2 files changed, 20 insertions(+)
+ create mode 100644 patches/h316-hi-mod-terminator.patch
+
+diff --git a/network.json b/network.json
+index 209332c..367c2e3 100644
+--- a/network.json
++++ b/network.json
+@@ -20,6 +20,7 @@
+     "open-simh": {
+       "git": "https://github.com/open-simh/simh", "ref": "87eb7d5e",
+       "apply": ["patches/h316-udp.patch", "patches/h316-eom.patch", "patches/h316-status.patch", "patches/h316-idle.patch", "patches/h316-ready.patch",
++                "patches/h316-hi-mod-terminator.patch",
+                 "patches/pdp11-ii.patch"],
+       "make": ["h316", "pdp11"], "makeargs": ["TESTS=0"],
+       "note": "H316 (the IMPs, idling in their background loop) and PDP-11 (ELF, with the ISI/ANTS IMP interface II)"
+diff --git a/patches/h316-hi-mod-terminator.patch b/patches/h316-hi-mod-terminator.patch
+new file mode 100644
+index 0000000..7c7d405
+--- /dev/null
++++ b/patches/h316-hi-mod-terminator.patch
+@@ -0,0 +1,19 @@
++H316: terminate the HI device modifier table.
++
++HI_MOD() built hi1_mod..hi4_mod without the { 0 } sentinel, so set_cmd's
++modifier walk (which stops at mask == 0) ran off the end of the table
++into the neighbouring ones and beyond, and SET HI1 DISABLED crashed the
++simulator reading a garbage mstring on aarch64 (x86_64 hit a zero word
++by luck).  The IMP configs arpanet-zoo generates for every IMP carry
++that command.
++---
++--- a/H316/h316_hi.c	2026-12-17 21:11:19.819728992 -0600
+++++ b/H316/h316_hi.c	2026-12-17 21:11:32.320697264 -0600
++@@ -166,6 +166,7 @@
++ #define HI_MOD(N) {                                                     \
++   { MTAB_XTD|MTAB_VDV, 0, NULL, "CONVERT", &hi_set_convert, &hi_show_convert, NULL },   \
++   { MTAB_XTD|MTAB_VDV, 1, NULL, "NOCONVERT", &hi_set_convert, &hi_show_convert, NULL }, \
+++  { 0 }, \
++ }
++ MTAB hi1_mod[] = HI_MOD(1), hi2_mod[] = HI_MOD(2);
++ MTAB hi3_mod[] = HI_MOD(3), hi4_mod[] = HI_MOD(4);
+-- 
+2.56.1
+

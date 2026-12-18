@@ -1,0 +1,30 @@
+From 26157f0a9fc5491e25397114cbc3f632f72d58be Mon Sep 17 00:00:00 2001
+From: Dennis Gilmore <dennis@ausil.us>
+Date: Sat, 12 Dec 2026 22:41:03 -0600
+Subject: [PATCH] packaging: run the systemd unit from the packaged /usr/bin
+ path
+
+The RPM installs the service binary in %{_bindir} as pidp11-webdesktop-service
+rather than under /opt/pidp11-webdesktop/current, as the companion tarball
+installer does.  Point ExecStart at the packaged path so the shipped unit
+works when installed by a package manager.
+---
+ packaging/pidp11-webdesktop.service | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/packaging/pidp11-webdesktop.service b/packaging/pidp11-webdesktop.service
+index 70f20ed..a6e6527 100644
+--- a/packaging/pidp11-webdesktop.service
++++ b/packaging/pidp11-webdesktop.service
+@@ -5,7 +5,7 @@ Description=Optional PiDP-11 Web Desktop (detached at startup)
+ Type=exec
+ User=pidp11-webdesktop
+ Group=pidp11-webdesktop
+-ExecStart=/opt/pidp11-webdesktop/current/webdesktop-service serve -require-memory-limit
++ExecStart=/usr/bin/pidp11-webdesktop-service serve -require-memory-limit
+ Restart=no
+ TimeoutStopSec=5
+ RuntimeDirectory=pidp11-webdesktop
+-- 
+2.56.1
+

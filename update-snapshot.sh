@@ -4,7 +4,8 @@
 #
 # For each PACKAGE directory:
 #   1. run ./make-git-snapshot.sh to make PACKAGE-YYYYMMDD.tar.bz2 from HEAD
-#      (and ./make-nuget-cache.sh, if present, for the NuGet cache source)
+#      (and ./make-nuget-cache.sh or ./make-offline-bundle.sh, if present, for
+#      the extra offline source)
 #   2. set %global gitdate in PACKAGE.spec to today
 #   3. bump the leading number of Release: N.%{gitdate}%{?dist}
 #   4. add a %changelog entry (default "Update to git snapshot YYYYMMDD")
@@ -20,7 +21,7 @@ MESSAGE=
 COPR=
 
 usage() {
-    sed -n 's/^# \{0,1\}//; 3,13p' "$0" >&2
+    sed -n 's/^# \{0,1\}//; 3,14p' "$0" >&2
     echo "Defaults: -r $RELEASE -p $PROJECT" >&2
     exit 1
 }
@@ -60,6 +61,9 @@ for pkg in "$@"; do
     (cd "$dir" && ./make-git-snapshot.sh)
     if [ -x "$dir/make-nuget-cache.sh" ]; then
         (cd "$dir" && ./make-nuget-cache.sh "$pkg-$TODAY.tar.bz2")
+    fi
+    if [ -x "$dir/make-offline-bundle.sh" ]; then
+        (cd "$dir" && ./make-offline-bundle.sh "$pkg-$TODAY.tar.bz2")
     fi
 
     n=$(sed -n 's/^Release:[[:space:]]*\([0-9]\{1,\}\)\..*/\1/p' "$spec")
