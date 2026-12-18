@@ -41,5 +41,5 @@ install -Dm755 -t %{buildroot}%{_libexecdir}/arpanet-zoo dumpobj
 %{_libexecdir}/arpanet-zoo/dumpobj
 
 %changelog
-* Wed Dec 17 2026 Dennis Gilmore <dennis@ausil.us> - 0.1-1.20261217
+* Thu Dec 17 2026 Dennis Gilmore <dennis@ausil.us> - 0.1-1.20261217
 - Initial packaging for arpanet-zoo: the assembler its ELF cage builds with.
